@@ -1,0 +1,352 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+using Path = System.IO.Path;
+
+namespace Hajimi
+{
+    // Work in portrait coordinates. Mirror the artwork, never the text.
+    internal sealed class Portrait : Canvas
+    {
+        internal const int Edge = 1026;
+        internal const int Art = 610;
+        private const double TextX = 384, TextY = 250;
+        private const double PearlX = 356, PearlY = 602;
+        // The rim flows from the forehead around both ears into rounded cheeks.
+        // Taper the lower right edge to clear the curl on the taller portrait.
+        private const string CatRim =
+            "M 384 56 C 452 56 488 61 540 69 " +
+            "C 573 59 639 5 668 25 C 691 41 696 104 698 151 " +
+            "C 726 183 741 215 741 258 C 741 370 593 446 384 446 " +
+            "C 175 446 27 370 27 258 C 27 215 42 183 70 151 " +
+            "C 72 104 77 41 100 25 C 129 5 195 59 228 69 " +
+            "C 280 61 316 56 384 56 Z";
+        private const string InnerEars =
+            "M 110 114 Q 109 66 123 60 Q 135 56 177 85 Q 137 95 110 114 Z " +
+            "M 658 114 Q 659 66 645 60 Q 633 56 591 85 Q 631 95 658 114 Z";
+        private const string Star =
+            "M 259 486 Q 263 476 268 486 C 276 507 281 513 304 520 " +
+            "Q 314 524 304 529 C 281 537 276 542 268 564 " +
+            "Q 264 575 259 564 C 251 542 246 537 223 529 " +
+            "Q 213 524 223 520 C 246 513 251 507 259 486 Z";
+        private readonly string assets;
+        private readonly BitmapSource[] skins = new BitmapSource[2];
+        internal int Skin { get; private set; }
+        internal readonly Image Cat;
+        internal readonly Canvas Bubble = new Canvas { Width = Edge, Height = 700, Visibility = Visibility.Hidden };
+        private readonly Canvas outline = new Canvas { Width = Edge, Height = 700 };
+        private readonly StackPanel copy = new StackPanel { Width = 552 };
+        private readonly ScaleTransform press = new ScaleTransform();
+        private readonly ScaleTransform pop = new ScaleTransform();
+        private readonly ScaleTransform bubbleSize = new ScaleTransform();
+        private double character = 1;
+        private double skinSize = Art;
+        private readonly Brush ink, body, sub, surface, track, lavender;
+        private readonly Canvas card = new Canvas { Width = Edge, Height = 465 };
+        private readonly UIElement sparkle, pearl;
+        private readonly FontFamily font = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
+        private bool mirrored;
+        internal bool Dark { get; private set; }
+
+        internal static bool DarkTheme()
+        {
+            try
+            {
+                return (int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1) == 0;
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal static SolidColorBrush ColorBrush(string hex)
+        {
+            var value = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            value.Freeze();
+            return value;
+        }
+
+        internal Portrait(string assets, bool dark, int skin = 0)
+        {
+            this.assets = assets;
+            Width = Height = Edge;
+            Dark = dark;
+            // Hair midtone and highlight from the default portrait, shared by both skins.
+            lavender = ColorBrush(dark ? "#c5b5fc" : "#a096f9");
+            ink = dark ? lavender : ColorBrush("#6762d1");
+            body = ColorBrush(dark ? "#edf4ff" : "#354366");
+            sub = ColorBrush(dark ? "#ced6ef" : "#536082");
+            surface = ColorBrush(dark ? "#242839" : "#ffffff");
+            track = ColorBrush(dark ? "#494660" : "#edeafb");
+
+            Cat = new Image { Width = Art, Height = Art, Cursor = Cursors.Hand,
+                RenderTransformOrigin = new Point(0.5, 1), Stretch = Stretch.Uniform };
+            SetSkin(skin);
+            RenderOptions.SetBitmapScalingMode(Cat, BitmapScalingMode.HighQuality);
+            Children.Add(Cat);
+
+            card.Children.Add(Draw(Geometry.Parse(CatRim), surface, lavender, 16));
+            card.Children.Add(Draw(Geometry.Parse(InnerEars),
+                ColorBrush(dark ? "#b395c8" : "#ffc0d6"), null, 0));
+            sparkle = Draw(Geometry.Parse(Star), surface, lavender, 14);
+            pearl = Draw(new EllipseGeometry(new Point(PearlX, PearlY), 19, 19), surface, lavender, 13);
+            outline.Children.Add(card);
+            outline.Children.Add(sparkle);
+            outline.Children.Add(pearl);
+            Bubble.Children.Add(outline);
+            Bubble.Children.Add(copy);
+            Bubble.Cursor = Cursors.Hand;
+            Bubble.RenderTransform = new TransformGroup { Children = { pop, bubbleSize } };
+            copy.IsHitTestVisible = false;
+            Children.Add(Bubble);
+            Mirror(false);
+        }
+
+        internal void SetSkin(int skin)
+        {
+            int index = skin == 1 ? 1 : 0;
+            if (!LoadSkin(index))
+            {
+                index = 1 - index;
+                if (!LoadSkin(index)) throw new InvalidDataException("无法读取哈基米立绘。");
+            }
+            // Retain the same Image for hit testing, mirroring and press animation.
+            PlaceSkin(skins[index], Art);
+            Skin = index;
+        }
+
+        internal void SetCustomSkin(BitmapSource image)
+        {
+            // Opaque photos need a clear gap below the bubble. Fit the longest
+            // side, keeping the bottom edge anchored when the photo is wide.
+            PlaceSkin(image, 552);
+        }
+
+        private void PlaceSkin(BitmapSource image, double size)
+        {
+            Cat.Source = image;
+            skinSize = size;
+            LayoutSkin();
+        }
+
+        private void LayoutSkin()
+        {
+            var image = (BitmapSource)Cat.Source;
+            Cat.Width = skinSize * character;
+            Cat.Height = Cat.Width * Math.Min(1, (double)image.PixelHeight / image.PixelWidth);
+            SetTop(Cat, Height - Cat.Height);
+            SetLeft(Cat, mirrored ? 0 : Width - Cat.Width);
+        }
+
+        internal void Resize(int characterPercent, int bubblePercent)
+        {
+            character = characterPercent / 100.0;
+            double bubble = bubblePercent / 100.0;
+            // Keep the tail just outside the portrait and reserve the entire
+            // rim even with the largest bubble and the smallest character.
+            Width = Math.Max((Edge - PearlX) * character + PearlX * bubble, 768 * bubble);
+            Height = 570 * character + (Edge - 570) * bubble;
+            bubbleSize.ScaleX = bubbleSize.ScaleY = bubble;
+            LayoutSkin();
+            SetLeft(Bubble, mirrored ? Width - Edge * bubble : 0);
+        }
+
+        private bool LoadSkin(int index)
+        {
+            if (skins[index] != null) return true;
+            try
+            {
+                var bitmap = new BitmapImage();
+                using (var stream = File.OpenRead(Path.Combine(assets, index == 0 ? "hajimi.png" : "gemini.png")))
+                {
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.StreamSource = stream;
+                    bitmap.EndInit();
+                }
+                bitmap.Freeze();
+                skins[index] = bitmap;
+                return true;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (NotSupportedException) { }
+            catch (FormatException) { }
+            return false;
+        }
+
+        private static UIElement Draw(Geometry shape, Brush fill, Brush border, double thickness)
+        {
+            shape.Freeze();
+            return new System.Windows.Shapes.Path {
+                Data = shape, Fill = fill, Stroke = border, StrokeThickness = thickness,
+                StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.None
+            };
+        }
+
+        internal void Mirror(bool left)
+        {
+            mirrored = left;
+            SetLeft(Cat, left ? 0 : Width - Cat.Width);
+            SetLeft(Bubble, left ? Width - Edge * bubbleSize.ScaleX : 0);
+            Cat.RenderTransform = new TransformGroup { Children = {
+                new ScaleTransform(left ? -1 : 1, 1), press
+            }};
+            outline.RenderTransform = left ? new MatrixTransform(-1, 0, 0, 1, Edge, 0) : null;
+            SetLeft(copy, (left ? Edge - TextX : TextX) - copy.Width / 2);
+            pop.CenterX = left ? Edge - PearlX : PearlX;
+            pop.CenterY = PearlY;
+        }
+
+        internal bool IsLeft { get { return mirrored; } }
+
+        internal void Press(bool down)
+        {
+            int duration = down ? 85 : 240;
+            IEasingFunction ease = down ? (IEasingFunction)new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                : new BackEase { Amplitude = 0.8, EasingMode = EasingMode.EaseOut };
+            press.BeginAnimation(ScaleTransform.ScaleXProperty,
+                new DoubleAnimation(down ? 1.045 : 1, TimeSpan.FromMilliseconds(duration)) { EasingFunction = ease });
+            press.BeginAnimation(ScaleTransform.ScaleYProperty,
+                new DoubleAnimation(down ? 0.87 : 1, TimeSpan.FromMilliseconds(duration)) { EasingFunction = ease });
+        }
+
+        private TextBlock Label(string value, double size, Brush color, bool bold)
+        {
+            return new TextBlock { Text = value, FontSize = size, Foreground = color, FontFamily = font,
+                TextAlignment = TextAlignment.Center, FontWeight = bold ? FontWeights.Bold : FontWeights.Medium,
+                Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN") };
+        }
+
+        private void Line(string label, double size, Brush color, bool bold, int width)
+        {
+            copy.Children.Add(new Viewbox { Width = width, Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly, Child = Label(label, size, color, bold) });
+        }
+
+        private void Bar(double fraction)
+        {
+            var line = new Grid { Width = 422, Height = 19, Margin = new Thickness(0, 9, 0, 16) };
+            line.Children.Add(new Border { Background = track, CornerRadius = new CornerRadius(10) });
+            line.Children.Add(new Border { Background = lavender, CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Left, Width = 422 * fraction });
+            copy.Children.Add(line);
+        }
+
+        internal void ShowQuota(Quota quota, bool animate)
+        {
+            if (quota == null || quota.Error != null)
+            {
+                string message = quota == null ? "正在查额度…" : quota.Error;
+                ShowText(message.Replace("运行 agy", "运行\nagy").Replace("安装 Antigravity", "安装\nAntigravity"), animate);
+                return;
+            }
+            copy.Children.Clear();
+            if (quota.Limits.Count == 1)
+            {
+                var row = quota.Limits[0];
+                Line("Gemini · " + row.Name + "剩余", 45, body, true, 500);
+                Line(row.Remaining, 98, ink, true, 536);
+                if (row.Fraction.HasValue) Bar(row.Fraction.Value);
+                if (row.Reset.HasValue) Line(row.ResetLabel, 40, sub, false, 490);
+            }
+            else
+            {
+                int n = quota.Limits.Count;
+                Line("Gemini 剩余额度", 44, sub, true, 470);
+                foreach (Limit row in quota.Limits)
+                {
+                    Line(row.Name + "  " + row.Remaining, n > 2 ? 48 : 56, ink, true, 520);
+                    if (row.Reset.HasValue && n <= 2) Line(row.ResetLabel, 39, body, false, 470);
+                }
+            }
+            Reveal(animate);
+        }
+
+        internal void ShowReminder(string message, bool animate)
+        {
+            copy.Children.Clear();
+            const string question = Reminder.QuestionText;
+            if (message.EndsWith(question, StringComparison.Ordinal))
+            {
+                string title = message.Substring(0, message.Length - question.Length);
+                var chars = new System.Globalization.StringInfo(title);
+                if (chars.LengthInTextElements > 12)
+                {
+                    int cut = (chars.LengthInTextElements + 1) / 2;
+                    Line(chars.SubstringByTextElements(0, cut), 49, ink, true, 505);
+                    Line(chars.SubstringByTextElements(cut), 49, ink, true, 545);
+                }
+                else Line(title, 62, ink, true, 535);
+                Line(question, 56, body, true, 515);
+            }
+            else
+            {
+                string[] lines = message.Split(new[] { ' ' }, 2);
+                Line(lines[0], 64, ink, true, 510);
+                if (lines.Length == 2) Line(lines[1], 65, body, true, 510);
+            }
+            Reveal(animate);
+        }
+
+        internal void ShowText(string value, bool animate)
+        {
+            copy.Children.Clear();
+            var label = Label(value, 64, body, true);
+            // Preserve the author's phrasing. Fit a slightly wide line before
+            // wrapping so a single character doesn't end up on its own line.
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double fit = Math.Floor(64 * 550 / Math.Max(1, label.DesiredSize.Width));
+            if (fit >= 48) label.FontSize = Math.Min(64, fit);
+            label.TextWrapping = TextWrapping.Wrap;
+            label.Width = 552;
+            do
+            {
+                label.Measure(new Size(552, double.PositiveInfinity));
+                if (label.DesiredSize.Height < 286 || label.FontSize <= 24) break;
+                label.FontSize -= 2;
+            } while (true);
+            copy.Children.Add(new Viewbox { Width = 552, MaxHeight = 286, Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly, Child = label });
+            Reveal(animate);
+        }
+
+        private void Reveal(bool animate)
+        {
+            copy.Measure(new Size(copy.Width, double.PositiveInfinity));
+            SetTop(copy, TextY - copy.DesiredSize.Height / 2);
+            Bubble.Visibility = Visibility.Visible;
+            if (!animate) return;
+            var rise = new DoubleAnimation(0.87, 1, TimeSpan.FromMilliseconds(190)) {
+                EasingFunction = new BackEase { Amplitude = 0.55, EasingMode = EasingMode.EaseOut }
+            };
+            pop.BeginAnimation(ScaleTransform.ScaleXProperty, rise);
+            pop.BeginAnimation(ScaleTransform.ScaleYProperty, rise);
+            FadeIn(pearl, 0);
+            FadeIn(sparkle, 35);
+            FadeIn(card, 70);
+            FadeIn(copy, 90);
+        }
+
+        private static void FadeIn(UIElement element, int delay)
+        {
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(95)) {
+                BeginTime = TimeSpan.FromMilliseconds(delay), FillBehavior = FillBehavior.Stop
+            };
+            element.Opacity = 0;
+            fade.Completed += delegate { element.Opacity = 1; };
+            element.BeginAnimation(OpacityProperty, fade);
+        }
+
+        internal void Dismiss()
+        {
+            Bubble.Visibility = Visibility.Hidden;
+            copy.Children.Clear();
+        }
+    }
+}

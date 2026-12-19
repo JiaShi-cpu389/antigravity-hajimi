@@ -1,0 +1,17 @@
+# Local installation settings and generated output
+local.json
+*.exe
+*.dll
+*.pdb
+*.log
+*.tmp
+*.zip
+*.bak
+.vs/
+.vscode/
+node_modules/
+bin/
+obj/
+data/
+.DS_Store
+Thumbs.db

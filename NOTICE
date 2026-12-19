@@ -1,0 +1,18 @@
+Antigravity Hajimi · 哈基米额度挂件
+
+本项目由 JiaShi-cpu389 开发。原创代码采用 MIT 许可证，全文见 LICENSE。
+第三方作品保留各自的版权和许可。
+
+角色形象
+哈基米的原始角色设计来自 zipzipzipe。
+默认立绘 assets/hajimi.png 根据角色三视图和表情设定，使用 AI 辅助重绘。
+炫彩立绘 assets/gemini.png 使用 AI 辅助重绘，在蓝紫色发丝上加入了欧泊虹光。
+本项目的 MIT 许可不涵盖角色原设。
+
+音效
+嘀嘟和鸭鸭两组按下、松开音效（ToneDown.wav、ToneUp.wav、DuckDown.wav、
+DuckUp.wav）为本项目独立合成的 PCM 音频，随本项目按 MIT 许可提供。
+
+产品名称
+本项目为社区插件。Google、Gemini 和 Antigravity 名称用于说明兼容的产品。
+Google 的客户端与命令行程序由用户独立安装，不包含在本项目的分发包中。

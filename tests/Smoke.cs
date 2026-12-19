@@ -1,0 +1,553 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace Hajimi
+{
+    internal static class Smoke
+    {
+        private static int passed;
+        private static void Check(bool ok, string description)
+        {
+            if (!ok) throw new InvalidOperationException(description);
+            passed++;
+        }
+
+        private static string Response(string bucket, string group = "Gemini Models")
+        {
+            return "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\""
+                + group + "\",\"buckets\":[" + bucket + "]}]}}}";
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetThreadDesktop(uint threadId);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int size, out int used);
+
+        // Run this test executable as the offline CLI. Never open a test window, even
+        // when desktop creation is unavailable on a restricted Windows installation.
+        private static int ProbeCli()
+        {
+            var name = new StringBuilder(256);
+            int used;
+            bool isolated = GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2, name, 512, out used)
+                && name.ToString().StartsWith("Hajimi-Usage-", StringComparison.Ordinal);
+            if (!Console.IsOutputRedirected || !Console.IsErrorRedirected || !Console.IsInputRedirected) return 2;
+            if (Environment.GetEnvironmentVariable("AGY_CLI_DISABLE_AUTO_UPDATE") != "true") return 3;
+            if (Environment.GetEnvironmentVariable("HAJIMI_TEST_UNICODE") != "测试 = 中文 路径") return 4;
+            Console.Error.WriteLine("probe diagnostics");
+            Console.Write(Response("{\"window\":\"weekly\",\"remaining_count\":" + (isolated ? 1 : 0) + "}"));
+            return 0;
+        }
+
+        private static void Parser(string data)
+        {
+            const string weekly = "{\"id\":\"gemini-weekly\",\"remaining_fraction\":0.631,\"reset_time\":\"2099-01-02T04:15:00Z\"}";
+            const string shortTerm = "{\"id\":\"gemini-5h\",\"remaining_count\":5}";
+            var both = Quota.Parse(Response(weekly + "," + shortTerm + "," + weekly));
+            Check(both.Error == null && both.Limits.Count == 2, "Deduplicate limits");
+            Check(both.Limits[0].Remaining == "5 次" && both.Limits[0].Name == "5 小时", "Short count before weekly");
+            Check(both.Limits[1].Remaining == "63.1%" && both.Limits[1].Reset.HasValue, "Weekly percent and time");
+            Check(both.Limits[1].Reset.Value.UtcDateTime.Hour == 4, "ISO UTC");
+            Check(!both.Expired(both.Observed.AddSeconds(59)), "Cache hit before a minute");
+            Check(both.Expired(both.Observed.AddSeconds(60)), "Cache expires at a minute");
+            both.Limits[0].Reset = both.Observed.AddSeconds(3);
+            Check(both.Expired(both.Observed.AddSeconds(4)), "Reset overrides cache");
+            Check(Quota.Parse(Response(weekly)).Limits.Count == 1, "Do not add an absent five-hour quota");
+            Check(Quota.Parse(Response(weekly, "Other")).Limits.Count == 1, "Group renamed with stable ID");
+            Check(Quota.Parse(Response("{\"id\":\"claude-5h\",\"window\":\"5h\",\"remaining_fraction\":1}", "Claude")).Error != null, "Exclude other model groups");
+            Check(Quota.Parse(Response("{\"window\":\"weekly\",\"remaining_fraction\":0}")).Limits[0].Remaining == "0%", "Actual zero");
+            Check(Quota.Parse(Response("{\"window\":\"weekly\",\"remaining_fraction\":0.00001}")).Limits[0].Remaining == "<0.1%", "Nonzero near zero");
+            Check(Quota.Parse(Response("{\"window\":\"weekly\",\"remaining_fraction\":0.99999}")).Limits[0].Remaining == ">99.9%", "Nonfull near one");
+            Check(Quota.Parse(Response("{\"window\":\"weekly\",\"remaining_fraction\":1}")).Limits[0].Remaining == "100%", "Full");
+            foreach (string invalid in new[] { "null", "{}", "not json", "", Response(""),
+                Response("{\"window\":\"weekly\",\"remaining_fraction\":true}"),
+                Response("{\"window\":\"weekly\",\"remaining_fraction\":1.1}"),
+                Response("{\"window\":\"weekly\",\"remaining_fraction\":-1}"),
+                Response("{\"window\":\"weekly\",\"remaining_count\":0.25}"),
+                Response("{\"window\":\"weekly\",\"remaining_fraction\":0.7,\"disabled\":true}"),
+                Response(weekly).Replace("SUCCESS", "FAILURE") })
+                Check(Quota.Parse(invalid).Error != null, "Invalid or unavailable data");
+            Check(Quota.Query("", data, CancellationToken.None).Error != null, "Missing CLI");
+            Check(Quota.Query(typeof(Smoke).Assembly.Location, data, new CancellationToken(true)).Error != null, "Cancelled call");
+            const string optOut = "AGY_CLI_DISABLE_AUTO_UPDATE";
+            const string probeKey = "HAJIMI_TEST_UNICODE";
+            string previous = Environment.GetEnvironmentVariable(optOut);
+            string oldProbe = Environment.GetEnvironmentVariable(probeKey);
+            Quota probe;
+            try
+            {
+                Environment.SetEnvironmentVariable(optOut, "false");
+                Environment.SetEnvironmentVariable(probeKey, "测试 = 中文 路径");
+                probe = Quota.Query(typeof(Smoke).Assembly.Location, data, CancellationToken.None);
+                Check(probe.Error == null, "Only the child opts out of updates and inherits Unicode values");
+                Check(Environment.GetEnvironmentVariable(optOut) == "false", "Parent update preference is unchanged");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(optOut, previous);
+                Environment.SetEnvironmentVariable(probeKey, oldProbe);
+            }
+            Check(probe.Error == null && probe.Limits.Count == 1, "Offline CLI redirects all three standard handles");
+            Check(probe.Limits[0].Count == 1, "Quota process uses an inactive Windows desktop");
+        }
+
+        private static void Notifications(string data)
+        {
+            const string id = "a12b3456-78a9-4ede-8adc-1020ddeaf123";
+            const string done = "{\"hookEventName\":\"Stop\",\"conversationId\":\"" + id +
+                "\",\"terminationReason\":\"NO_TOOL_CALL\",\"error\":\"\",\"fullyIdle\":true}";
+            const string ask = "{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"" + id +
+                "\",\"toolCall\":{\"name\":\"ask_question\",\"args\":{\"questions\":[]}}}";
+            var answer = Reminder.Parse(done);
+            var question = Reminder.Parse(ask);
+            Check(answer != null && !answer.Question && answer.Message(null) == "Antigravity 有新的回答", "Normal stop");
+            Check(question.Question && question.Message("测试任务") == "「测试任务」会话向你提问了一个问题", "Named question");
+            Check(question.Message(null).Contains("a12b3456") && question.Message(new string('字', 36)).Contains("…"),
+                "Short ID fallback and long titles");
+            Check(ConversationTitle.Find(id, Path.Combine(data, "absent.db")) == null &&
+                !File.Exists(Path.Combine(data, "absent.db")), "Do not create missing title database");
+            foreach (var reason in new[] { "USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "UNKNOWN" })
+                Check(Reminder.Parse(done.Replace("NO_TOOL_CALL", reason)) == null, "Skip " + reason);
+            Check(Reminder.Parse(done.Replace("true", "false")) == null, "Still busy");
+            Check(Reminder.Parse(done.Replace("\"error\":\"\"", "\"error\":\"failed\"")) == null, "Failed turn");
+            Check(Reminder.Parse(done.Replace("{", "{\"rootConversationId\":\"" + Guid.NewGuid() + "\",")) == null,
+                "Ignore subagent completions");
+            Check(Reminder.Parse(ask.Replace("ask_question", "run_command")) == null &&
+                  Reminder.Parse(ask.Replace("PreToolUse", "PostToolUse")) == null, "Only before an actual question");
+            Check(Reminder.Parse(ask.Replace(id, "invalid")) == null, "Reject malformed identifiers");
+            Check(Reminder.Parse(done.Replace("{", "{\"artifactDirectoryPath\":\"~/.gemini/antigravity-cli/brain/x\",")) == null,
+                "Skip CLI conversations");
+            Reminder received = null;
+            using (var ready = new AutoResetEvent(false))
+            using (var listener = new ReminderReceiver(data, value => { received = value; ready.Set(); }))
+            {
+                foreach (var original in new[] { question, answer })
+                {
+                    original.Send(data);
+                    Check(ready.WaitOne(2000) && received.Conversation == original.Conversation &&
+                        received.Question == original.Question, "Local event forwarding");
+                }
+            }
+        }
+
+        private static void ClearCache()
+        {
+            var cache = new QuotaCache();
+            using (var read = cache.Start()) cache.Finish(read, new Quota(), 100);
+            Check(cache.Value != null && cache.RetryAt > 100, "Store successful query");
+            using (var stale = cache.Start())
+            {
+                cache.Clear();
+                Check(stale.IsCancellationRequested && !cache.InFlight && cache.Value == null && cache.RetryAt == 0,
+                    "Clear cache cancels query and resets cooldown");
+                using (var next = cache.Start())
+                {
+                    Check(!cache.Finish(stale, new Quota(), 101) && cache.InFlight && cache.Value == null, "Reject stale data");
+                    var result = new Quota();
+                    Check(cache.Finish(next, result, 102) && !cache.InFlight && cache.Value == result, "Fresh query after clear");
+                }
+            }
+            cache.Clear();
+            Check(cache.Value == null && cache.RetryAt == 0, "Clear an idle cache");
+        }
+
+        private static void CheckRounds(QuoteBook book, string[] expected, int rounds)
+        {
+            var recent = new Queue<string>();
+            var seen = new HashSet<string>();
+            var totals = expected.ToDictionary(line => line, line => 0);
+            for (int round = 0; round < rounds; round++)
+            {
+                seen.Clear();
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    string line = book.Next();
+                    if (recent.Contains(line) || !seen.Add(line))
+                        throw new InvalidDataException("Repeated quote in round or cooldown");
+                    totals[line]++;
+                    recent.Enqueue(line);
+                    if (recent.Count > Math.Min(5, expected.Length - 1)) recent.Dequeue();
+                }
+            }
+            Check(totals.Values.All(count => count == rounds), "Equal frequencies and no repeats across the boundary");
+        }
+
+        private static void State(string assets, string data)
+        {
+            string file = Path.Combine(data, "test-settings.json");
+            Check(new Preferences().Sound == 2, "New installations default to the tone");
+            File.WriteAllText(file, "{\"Sound\":1,\"CustomSound\":\"tap.wav\",\"Skin\":1}");
+            var migrated = Preferences.Read(file);
+            Check(migrated.Sound == 2 && migrated.CustomSound == "tap.wav" && migrated.Skin == 1,
+                "Retired sound falls back to the tone without changing other preferences");
+            File.WriteAllText(file, "{\"Sound\":0}");
+            Check(Preferences.Read(file).Sound == 0, "Muted installations stay muted");
+            File.WriteAllText(file, "{\"Size\":2,\"Sound\":3,\"X\":0.4,\"Y\":0}");
+            var p = Preferences.Read(file);
+            Check(p.Skin == 0 && p.Size == 2 && p.Sound == 3 && p.X == 0.4 && p.Y == 0,
+                "Upgrades default to the new portrait and preserve the old settings");
+            p.Skin = 1;
+            Check(p.CharacterPercent == 122 && p.BubblePercent == 122 && p.Reminders, "Legacy sizes preserved");
+            p.CharacterPercent = 85;
+            p.BubblePercent = 130;
+            p.Reminders = false;
+            p.Write(file);
+            p = Preferences.Read(file);
+            Check(p.CharacterPercent == 85 && p.BubblePercent == 130 && !p.Reminders, "Independent scales and notification toggle");
+            p.CharacterPercent = 800;
+            p.BubblePercent = -1;
+            Check(p.CharacterPercent == 160 && p.BubblePercent == 60, "Bound percentages");
+            Check(p.Skin == 1 && p.Size == 2 && p.Sound == 3 && p.X == 0.4 && p.Y == 0, "Settings round trip");
+            p.Skin = 8;
+            p.Write(file);
+            p = Preferences.Read(file);
+            Check(p.Skin == 0 && p.Size == 2 && p.Sound == 3, "Unknown skin falls back without resetting the preferences");
+            File.WriteAllText(file, "{\"Size\":99,\"X\":-1}");
+            Check(Preferences.Read(file).Size == 1, "Invalid preferences");
+            File.Delete(file);
+            Check(Bounds.Snap(0.07, 1600, 300) == 0 && Bounds.Snap(0.93, 1600, 300) == 1, "Edge anchors");
+            Check(Bounds.Snap(0.42, 1600, 300) == 0.42, "Free movement");
+            Check(Math.Round(new Bounds { W = 900, H = 670, Dpi = 144 }.Fit(1026, 1026) * 1026) == 462, "150% DPI");
+            Check(Math.Round(new Bounds { W = 260, H = 220, Dpi = 144 }.Fit(1050, 1380) * 1380) == 220, "Small window");
+            string quotes = Path.Combine(assets, "quotes.json");
+            var json = new JavaScriptSerializer();
+            var lines = json.Deserialize<Dictionary<string, object>[]>(File.ReadAllText(quotes))
+                .Select(item => (string)item["text"]).ToArray();
+            Check(lines.Length == 42 && lines.Distinct().Count() == 42, "42 unique built-in quotes");
+            Check(lines.Contains("好基米...") && lines.Contains("氢王朝被\n新氦革命推翻了"), "Revised and retained quotes");
+            CheckRounds(new QuoteBook(quotes), lines, 100);
+            string single = Path.Combine(data, "single.json");
+            foreach (int size in new[] { 1, 2, 6, 7 })
+            {
+                string[] subset = lines.Take(size).ToArray();
+                File.WriteAllText(single, json.Serialize(subset.Select(line => new { text = line }).ToArray()));
+                CheckRounds(new QuoteBook(single), subset, 12);
+            }
+            File.WriteAllText(single, "[{\"text\":\"甲\",\"weight\":80},{\"text\":\"乙\"}," +
+                "{\"text\":\"丙\",\"weight\":1},{\"text\":\"停用\",\"weight\":0}]");
+            CheckRounds(new QuoteBook(single), new[] { "甲", "乙", "丙" }, 10);
+            File.WriteAllText(single, "[{\"text\":\"喵\",\"weight\":1}]");
+            var small = new QuoteBook(single);
+            Check(small.Next() == small.Next() && small.Next() == "喵", "Single-line custom quote file");
+            File.WriteAllText(single, "broken");
+            File.SetLastWriteTimeUtc(single, DateTime.UtcNow.AddSeconds(-2));
+            Check(small.Next() == "喵", "Keep last valid dialogue during editing");
+            File.WriteAllText(single, "[{\"text\":\"你好\",\"weight\":1}]");
+            File.SetLastWriteTimeUtc(single, DateTime.UtcNow.AddSeconds(-1));
+            Check(small.Next() == "你好", "Reload valid edited dialogue without restart");
+            File.Delete(single);
+            foreach (string name in new[] { "ToneDown.wav", "ToneUp.wav", "DuckDown.wav", "DuckUp.wav" })
+            {
+                byte[] wav = File.ReadAllBytes(Path.Combine(assets, name));
+                Check(wav.Length > 100 && System.Text.Encoding.ASCII.GetString(wav, 0, 4) == "RIFF"
+                    && BitConverter.ToInt32(wav, 4) == wav.Length - 8 && BitConverter.ToInt32(wav, 24) == 44100,
+                    "Valid RIFF sample at 44100 Hz");
+                Check(BitConverter.ToInt16(wav, 20) == 1 && BitConverter.ToInt16(wav, 22) == 1
+                    && BitConverter.ToInt16(wav, 34) == 16, "16-bit mono PCM");
+            }
+            Check(!Desktop.Signal(data, "Status"), "Isolated session");
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Desktop.Channel(data, "Show")))
+                Check(Desktop.Signal(data, "Show") && signal.WaitOne(0), "Single-instance signaling");
+        }
+
+        private static void RejectPersonal(Action change, string description)
+        {
+            bool rejected = false;
+            try { change(); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected, description);
+        }
+
+        private static void PersonalData(string assets, string data)
+        {
+            string folder = Path.Combine(Path.GetFullPath(data), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                var personal = new Personal(folder);
+                string photo = Path.Combine(folder, "小猫 #1.png"), clip = Path.Combine(folder, "提示音.wav");
+                File.Copy(Path.Combine(assets, "gemini.png"), photo);
+                File.Copy(Path.Combine(assets, "ToneDown.wav"), clip);
+                string skin = personal.ImportSkin(photo), sound = personal.ImportSound(clip);
+                string otherSkin = personal.ImportSkin(photo), otherSound = personal.ImportSound(clip);
+                Check(skin != otherSkin && sound != otherSound && personal.Skins.Length == 2 &&
+                    personal.Sounds.Length == 2, "Duplicate imports keep both copies");
+                Check(personal.SkinPath(photo) == null && personal.SoundPath(@"..\..\提示音.wav") == null,
+                    "Reject absolute and relative paths outside the library");
+                var thumb = personal.ReadSkin(skin, 128);
+                Check(thumb.IsFrozen && thumb.PixelWidth == 128 && thumb.PixelHeight == 128, "Thumbnail size");
+                string prefs = Path.Combine(folder, "settings.json");
+                new Preferences { CustomSkin = skin, CustomSound = sound, Skin = 1, Sound = 2 }.Write(prefs);
+                var saved = Preferences.Read(prefs);
+                Check(saved.CustomSkin == skin && saved.CustomSound == sound && saved.Skin == 1 && saved.Sound == 2,
+                    "Custom selections and their built-in fallbacks survive restart");
+                personal.RemoveSkin(skin);
+                personal.RemoveSound(sound);
+                Check(personal.SkinPath(skin) == null && personal.SoundPath(sound) == null &&
+                    File.ReadAllBytes(photo).SequenceEqual(File.ReadAllBytes(personal.SkinPath(otherSkin))) &&
+                    File.ReadAllBytes(clip).SequenceEqual(File.ReadAllBytes(personal.SoundPath(otherSound))),
+                    "Deleting a copy leaves the originals and the other copies intact");
+                File.WriteAllText(photo, "bad image");
+                File.WriteAllText(clip, "bad audio");
+                RejectPersonal(() => personal.ImportSkin(photo), "Reject corrupt PNG");
+                RejectPersonal(() => personal.ImportSound(clip), "Reject corrupt WAV");
+
+                // A two-line pool cannot repeat, so this test never depends on the random seed.
+                string defaults = Path.Combine(folder, "defaults.json");
+                File.WriteAllText(defaults, "[{\"text\":\"默认\",\"weight\":1}]");
+                var book = new QuoteBook(defaults, personal);
+                personal.AddQuote(" 你好\r\n喵 ");
+                Check(new HashSet<string> { book.Next(), book.Next() }.SetEquals(new[] { "默认", "你好\n喵" }),
+                    "Personal and default quotes share a pool");
+                personal.EditQuote("你好\n喵", "新台词");
+                Check(new Personal(folder).Quotes.Single() == "新台词" &&
+                    new[] { book.Next(), book.Next() }.Contains("新台词"), "Edited quote persists and reloads");
+                RejectPersonal(() => personal.AddQuote("新台词"), "Reject duplicate text");
+                personal.RemoveQuote("新台词");
+                Check(personal.Quotes.Length == 0 && book.Next() == "默认" && book.Next() == "默认",
+                    "Deleting a quote restores the default pool immediately");
+                personal.AddQuote("默\n认");
+                personal.AddQuote("另一句");
+                CheckRounds(book, new[] { "默认", "另一句" }, 10);
+                book.Next();
+                personal.RemoveQuote("另一句");
+                Check(book.Next() == "默认", "Changing the pool discards pending picks");
+                personal.RemoveQuote("默\n认");
+                string file = Path.Combine(folder, "custom", "quotes.json");
+                File.WriteAllText(file, "incomplete");
+                RejectPersonal(() => personal.AddQuote("喵"), "Do not save over invalid personal data");
+                Check(File.ReadAllText(file) == "incomplete", "Original damaged file preserved");
+            }
+            finally { Directory.Delete(folder, true); }
+        }
+
+        private static void Relocation(string assets, string data)
+        {
+            string temp = Path.Combine(Path.GetFullPath(data), Guid.NewGuid().ToString("N"));
+            string first = Path.Combine(temp, "原位置"), second = Path.Combine(temp, "新位置 #2");
+            Directory.CreateDirectory(first);
+            try
+            {
+                string plugin = Path.Combine(first, "plugin");
+                Directory.CreateDirectory(plugin);
+                File.WriteAllText(Path.Combine(plugin, "local.json"),
+                    "{\"dataDir\":\"../个人 数据\",\"cliPath\":\"../Tools/agy.exe\"}");
+                string original, tool;
+                Desktop.ReadInstall(plugin, out original, out tool);
+                var store = new Personal(original);
+                string skin = store.ImportSkin(Path.Combine(assets, "hajimi.png"));
+                string sound = store.ImportSound(Path.Combine(assets, "ToneDown.wav"));
+                store.AddQuote("换了位置也可以用");
+                var prefs = new Preferences { CustomSkin = skin, CustomSound = sound };
+                prefs.Write(Path.Combine(original, "settings.json"));
+                Directory.Move(first, second);
+                string moved;
+                Desktop.ReadInstall(Path.Combine(second, "plugin"), out moved, out tool);
+                Check(moved == Path.Combine(second, "个人 数据") && tool == Path.Combine(second, "Tools", "agy.exe"),
+                    "Resolve the moved installation independently of the process working directory");
+                var restored = Preferences.Read(Path.Combine(moved, "settings.json"));
+                var next = new Personal(moved);
+                Check(next.SkinPath(restored.CustomSkin) != null && next.SoundPath(restored.CustomSound) != null &&
+                    next.Quotes.Single() == "换了位置也可以用", "Relocated quotes, skin and sound");
+            }
+            finally { Directory.Delete(temp, true); }
+        }
+
+        private static void Skins(string assets, string data)
+        {
+            var view = new Portrait(assets, false);
+            var cat = view.Cat;
+            var original = cat.Source;
+            Check(view.Skin == 0 && original != null, "New default portrait");
+            view.ShowText("喵～", false);
+            view.Mirror(true);
+            for (int step = 0; step < 2; step++)
+            {
+                view.SetSkin(step);
+                var image = (BitmapSource)view.Cat.Source;
+                var converted = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+                var pixel = new byte[4];
+                converted.CopyPixels(new Int32Rect(0, 0, 1, 1), pixel, 4, 0);
+                Check(pixel[3] == 0, "Transparent corner");
+                converted.CopyPixels(new Int32Rect(image.PixelWidth / 2, image.PixelHeight / 2, 1, 1), pixel, 4, 0);
+                Check(pixel[3] > 240 && image.PixelWidth == image.PixelHeight && image.PixelWidth >= 600,
+                    "Full square sprite with an opaque center");
+            }
+            var colorful = cat.Source;
+            Check(view.Skin == 1 && colorful != original && cat == view.Cat, "Switch without replacing event target");
+            Check(view.IsLeft && view.Bubble.Visibility == Visibility.Visible, "Switch preserves active bubble and left anchor");
+            for (int i = 0; i < 100; i++) view.SetSkin(i % 2);
+            Check(view.Cat.Source == colorful, "Reuse cached colorful portrait");
+            view.SetSkin(0);
+            Check(view.Cat.Source == original, "Restore original default portrait");
+
+            string isolated = Path.Combine(data, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(isolated);
+            string a = Path.Combine(isolated, "hajimi.png"), b = Path.Combine(isolated, "gemini.png");
+            try
+            {
+                File.Copy(Path.Combine(assets, "gemini.png"), b);
+                Check(new Portrait(isolated, false).Skin == 1, "Fallback when new file is missing");
+                File.WriteAllText(a, "damaged");
+                Check(new Portrait(isolated, false).Skin == 1, "Fallback when new file is damaged");
+                File.Delete(b);
+                File.Copy(Path.Combine(assets, "hajimi.png"), a, true);
+                Check(new Portrait(isolated, true, 1).Skin == 0, "Fallback when old file is missing");
+            }
+            finally { File.Delete(a); File.Delete(b); Directory.Delete(isolated); }
+        }
+
+        private static void BubbleHits(string assets)
+        {
+            foreach (bool left in new[] { false, true })
+            {
+                var portrait = new Portrait(assets, left, left ? 1 : 0);
+                portrait.Mirror(left);
+                portrait.ShowText("哈基米", false);
+                var view = new Viewbox { Child = portrait };
+                foreach (int size in new[] { 246, 308, 376 })
+                {
+                    view.Measure(new Size(size, size));
+                    view.Arrange(new Rect(0, 0, size, size));
+                    view.UpdateLayout();
+                    Func<int, int, bool> hit = (x, y) => {
+                        double scale = (double)size / Portrait.Edge;
+                        var p = new Point((left ? Portrait.Edge - x : x) * scale, y * scale);
+                        // The offline view has no presentation source. Test the visible
+                        // geometry directly, skipping the pass-through text layer.
+                        DependencyObject element = null;
+                        VisualTreeHelper.HitTest(view, visual => {
+                            var ui = visual as UIElement;
+                            return ui != null && (!ui.IsHitTestVisible || ui.Visibility != Visibility.Visible)
+                                ? HitTestFilterBehavior.ContinueSkipSelfAndChildren : HitTestFilterBehavior.Continue;
+                        }, result => {
+                            element = result.VisualHit;
+                            return HitTestResultBehavior.Stop;
+                        }, new PointHitTestParameters(p));
+                        return element != null && (element == portrait.Bubble || portrait.Bubble.IsAncestorOf(element));
+                    };
+                    Check(hit(384, 250) && hit(126, 81), "Bubble body and ear are clickable");
+                    Check(hit(264, 525) && hit(356, 602), "Star and pearl are clickable");
+                    Check(!hit(384, 15) && !hit(310, 566) && !hit(620, 480), "Empty space stays clear");
+                }
+            }
+        }
+
+        private static void Scales(string assets, string output)
+        {
+            var scene = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var pair in new[] { new[] { 60, 160 }, new[] { 100, 100 }, new[] { 160, 60 } })
+            {
+                var art = new Portrait(assets, pair[0] == 100);
+                art.Resize(pair[0], pair[1]);
+                art.ShowReminder(pair[0] == 60 ? "「需求整理」会话向你提问了一个问题" : "Antigravity 有新的回答", false);
+                Check(Math.Abs(art.Cat.Width - 610 * pair[0] / 100.0) < .01, "Portrait scale");
+                foreach (bool left in new[] { true, false })
+                {
+                    art.Mirror(left);
+                    art.Measure(new Size(art.Width, art.Height));
+                    art.Arrange(new Rect(0, 0, art.Width, art.Height));
+                    var body = art.Bubble.TransformToAncestor(art).TransformBounds(
+                        new Rect(left ? Portrait.Edge - 749 : 19, 15, 730, 439));
+                    Check(Math.Abs(body.Width - 730 * pair[1] / 100.0) < .01 && body.Left >= 0 &&
+                        body.Right <= art.Width && body.Bottom <= art.Height, "Bubble scale and bounds");
+                    Check(Canvas.GetLeft(art.Cat) >= 0 && Canvas.GetLeft(art.Cat) + art.Cat.Width <= art.Width + .01 &&
+                        Math.Abs(Canvas.GetTop(art.Cat) + art.Cat.Height - art.Height) < .01, "Portrait anchor");
+                }
+                art.Mirror(pair[0] == 60);
+                scene.Children.Add(new Border { Background = Portrait.ColorBrush(art.Dark ? "#161824" : "#edf3ff"),
+                    Width = 410, Height = 430, Child = new Viewbox { Width = art.Width * 308 / Portrait.Edge,
+                        Height = art.Height * 308 / Portrait.Edge, VerticalAlignment = VerticalAlignment.Bottom, Child = art } });
+            }
+            Save(scene, 1230, 430, Path.Combine(output, "scale.png"));
+        }
+
+        private static void Save(FrameworkElement panel, int w, int h, string path)
+        {
+            panel.Measure(new Size(w, h));
+            panel.Arrange(new Rect(0, 0, w, h));
+            panel.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(w * 2, h * 2, 192, 192, PixelFormats.Pbgra32);
+            bitmap.Render(panel);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var file = File.Create(path)) encoder.Save(file);
+        }
+
+        private static void Render(string assets, string data)
+        {
+            var example = new Quota();
+            example.Limits.Add(new Limit { Name = "本周", Fraction = 0.786,
+                Reset = new DateTimeOffset(new DateTime(2099, 5, 18, 20, 0, 0, DateTimeKind.Local)) });
+            var dual = new Quota();
+            dual.Limits.Add(new Limit { Name = "5 小时", Fraction = 0.92,
+                Reset = new DateTimeOffset(new DateTime(2099, 5, 16, 14, 30, 0, DateTimeKind.Local)) });
+            dual.Limits.Add(example.Limits[0]);
+            var scene = new StackPanel { Orientation = Orientation.Horizontal };
+            for (int i = 0; i < 2; i++)
+            {
+                var portrait = new Portrait(assets, i == 1, i);
+                portrait.Mirror(i == 1);
+                if (i == 0) portrait.ShowQuota(example, false);
+                else portrait.ShowText("Token可以省，\n夸夸不能省！", false);
+                scene.Children.Add(new Border { Background = Portrait.ColorBrush(i == 0 ? "#edf3ff" : "#171d2c"),
+                    Width = 340, Height = 325, Child = new Viewbox { Width = 308, Height = 308,
+                        VerticalAlignment = VerticalAlignment.Bottom, Child = portrait } });
+            }
+            Save(scene, 680, 325, Path.Combine(data, "preview.png"));
+
+            var test = new StackPanel { Orientation = Orientation.Horizontal };
+            for (int i = 0; i < 3; i++)
+            {
+                var portrait = new Portrait(assets, i == 0);
+                if (i == 0) portrait.ShowQuota(dual, false);
+                if (i == 1) portrait.ShowText("我是不可能同时\n成为你的猫娘,女儿,\n妈妈,恋人的...", false);
+                if (i == 2) portrait.ShowQuota(new Quota { Error = "请先运行 agy login" }, false);
+                test.Children.Add(new Border { Width = 308, Height = 308,
+                    Child = new Viewbox { Child = portrait }, Background = Portrait.ColorBrush(i == 0 ? "#151927" : "#fafafa") });
+            }
+            Save(test, 924, 308, Path.Combine(data, "layouts.png"));
+            Check(File.Exists(Path.Combine(data, "preview.png")), "WPF rendered preview");
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "usage" && args[1] == "--json") return ProbeCli();
+            try
+            {
+                string assets = Path.Combine(args[0], "assets"), output = args[1];
+                Directory.CreateDirectory(output);
+                Parser(output);
+                Notifications(output);
+                ClearCache();
+                State(assets, output);
+                PersonalData(assets, output);
+                Relocation(assets, output);
+                Skins(assets, output);
+                BubbleHits(assets);
+                Scales(assets, output);
+                Render(assets, output);
+                Console.WriteLine("PASS: " + passed + " checks, three WPF previews.");
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(e.ToString());
+                return 1;
+            }
+        }
+    }
+}

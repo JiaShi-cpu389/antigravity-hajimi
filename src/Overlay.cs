@@ -1,0 +1,402 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Hajimi
+{
+    internal sealed class Overlay : Window
+    {
+        private readonly EventWaitHandle exit, show, refresh;
+        private readonly DispatcherTimer timer = new DispatcherTimer();
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly QuotaCache quota = new QuotaCache();
+        private readonly Queue<Task<string>> notices = new Queue<Task<string>>();
+        private readonly ReminderReceiver receiver;
+        private readonly string file, directory, cli;
+        private readonly Host host;
+        private readonly Portrait portrait;
+        private readonly Preferences prefs;
+        private readonly QuoteBook quotes;
+        private readonly VoiceBank voice;
+        private readonly Options options;
+        private readonly Personal personal;
+        private PersonalWindow manager;
+        private Bounds frame;
+        private int widthPx, heightPx;
+        private long nextCheck, dismissAt, lastSeen, saveAt;
+        private bool started, forceCard, showingQuota, pressed, moved, notifying, background;
+        private Host.XY origin;
+        private double initialX, initialY;
+
+        internal Overlay(string root, string data, string executable, EventWaitHandle exit,
+            EventWaitHandle show, EventWaitHandle refresh)
+        {
+            this.exit = exit;
+            this.show = show;
+            this.refresh = refresh;
+            cli = executable;
+            directory = data;
+            file = Path.Combine(data, "settings.json");
+            prefs = Preferences.Read(file);
+            string assets = Path.Combine(root, "assets");
+            personal = new Personal(data);
+            quotes = new QuoteBook(Path.Combine(assets, "quotes.json"), personal);
+            portrait = new Portrait(assets, Portrait.DarkTheme(), prefs.Skin);
+            portrait.Resize(prefs.CharacterPercent, prefs.BubblePercent);
+            prefs.Skin = portrait.Skin;
+            if (!string.IsNullOrEmpty(prefs.CustomSkin))
+            {
+                try { portrait.SetCustomSkin(personal.ReadSkin(prefs.CustomSkin, 1024)); }
+                catch (InvalidDataException) { prefs.CustomSkin = null; prefs.Write(file); }
+            }
+            voice = new VoiceBank(assets, CustomSoundFailed);
+            options = new Options(portrait, portrait.Dark);
+            Title = "哈基米额度挂件";
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            ShowActivated = false;
+            ShowInTaskbar = false;
+            Topmost = true;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Width = Height = 308;
+            Content = new Viewbox { Child = portrait, Stretch = Stretch.Uniform };
+            host = new Host(this);
+
+            portrait.Cat.MouseLeftButtonDown += Press;
+            portrait.Cat.MouseMove += Move;
+            portrait.Cat.MouseLeftButtonUp += Release;
+            portrait.Cat.LostMouseCapture += delegate { if (pressed) CancelPress(); };
+            portrait.Bubble.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
+                e.Handled = true;
+                if (notifying) { Dismiss(); return; }
+                Say(quotes.Next());
+            };
+            MouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) {
+                e.Handled = true;
+                if (!pressed && !background) Menu();
+            };
+            Closed += delegate {
+                timer.Stop();
+                options.IsOpen = false;
+                if (manager != null) manager.Close();
+                if (receiver != null) receiver.Dispose();
+                if (saveAt != 0) prefs.Write(file);
+                quota.Clear();
+                voice.Dispose();
+            };
+            try
+            {
+                receiver = new ReminderReceiver(data, item =>
+                    Dispatcher.BeginInvoke(new Action(() => Enqueue(item))));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            timer.Tick += Tick;
+            timer.Interval = TimeSpan.FromMilliseconds(70);
+            timer.Start();
+        }
+
+        private void Menu()
+        {
+            options.Open(prefs, () => Request(true, true),
+                index => { prefs.Skin = index; SelectSkin(null); },
+                percent => { prefs.CharacterPercent = percent; ResizeView(false); },
+                percent => { prefs.BubblePercent = percent; ResizeView(true); },
+                index => { prefs.Sound = index; SelectSound(null); },
+                enabled => {
+                    prefs.Reminders = enabled;
+                    if (!enabled) { notices.Clear(); if (notifying) Dismiss(); }
+                    prefs.Write(file);
+                },
+                Manage,
+                () => { prefs.X = prefs.Y = 1; prefs.Write(file); Position(true); },
+                Close,
+                () => { forceCard = false; quota.Clear(); Say("额度缓存已清除"); });
+        }
+
+        private void ResizeView(bool bubble)
+        {
+            portrait.Resize(prefs.CharacterPercent, prefs.BubblePercent);
+            Position(true);
+            if (bubble && portrait.Bubble.Visibility != Visibility.Visible) Say("气泡大小预览");
+            if (dismissAt > 0) dismissAt = clock.ElapsedMilliseconds + 5000;
+            saveAt = clock.ElapsedMilliseconds + 300;
+        }
+
+        private void Enqueue(Reminder item)
+        {
+            if (!prefs.Reminders) return;
+            if (notices.Count == 8) notices.Dequeue();
+            notices.Enqueue(item.Question
+                ? Task.Run(() => item.Message(ConversationTitle.Find(item.Conversation.ToString("D"))))
+                : Task.FromResult(item.Message(null)));
+        }
+
+        private void Notify(string message)
+        {
+            showingQuota = false;
+            portrait.ShowReminder(message, true);
+            notifying = true;
+            dismissAt = clock.ElapsedMilliseconds + (message.EndsWith(Reminder.QuestionText, StringComparison.Ordinal) ? 9000 : 6500);
+        }
+
+        private void Manage()
+        {
+            if (manager == null)
+            {
+                manager = new PersonalWindow(personal, portrait.Dark, prefs.CustomSkin, prefs.CustomSound,
+                    SelectSkin, SelectSound, Say);
+                manager.Closed += delegate { manager = null; };
+                manager.Show();
+            }
+            if (manager.WindowState == WindowState.Minimized) manager.WindowState = WindowState.Normal;
+            manager.Activate();
+        }
+
+        private void Say(string text)
+        {
+            notifying = false;
+            showingQuota = false;
+            portrait.ShowText(text, true);
+            dismissAt = clock.ElapsedMilliseconds + 6000;
+        }
+
+        private void SaveSelection()
+        {
+            prefs.Write(file);
+            if (manager != null) manager.SetActive(prefs.CustomSkin, prefs.CustomSound);
+        }
+
+        private void SelectSkin(string name)
+        {
+            if (name == null)
+            {
+                portrait.SetSkin(prefs.Skin);
+                prefs.Skin = portrait.Skin;
+            }
+            else portrait.SetCustomSkin(personal.ReadSkin(name, 1024));
+            prefs.CustomSkin = name;
+            SaveSelection();
+        }
+
+        private void SelectSound(string name)
+        {
+            string path = personal.SoundPath(name);
+            if (name != null && path == null) throw new InvalidDataException("找不到这份音效，请重新导入。");
+            prefs.CustomSound = name;
+            voice.Select(prefs.Sound, path);
+            SaveSelection();
+            voice.Play(true);
+        }
+
+        private void CustomSoundFailed(string message)
+        {
+            prefs.CustomSound = null;
+            voice.Select(prefs.Sound);
+            SaveSelection();
+            if (manager != null) MessageBox.Show(manager, message, "自定义音效", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        private void Tick(object sender, EventArgs args)
+        {
+            if (exit.WaitOne(0)) { Close(); return; }
+            bool summon = show.WaitOne(0);
+            if (refresh.WaitOne(0))
+            {
+                forceCard = true;
+                Request(true, false);
+            }
+            long now = clock.ElapsedMilliseconds;
+            if (saveAt > 0 && now >= saveAt) { saveAt = 0; prefs.Write(file); }
+            if (notifying && now >= dismissAt) Dismiss();
+            if (!notifying && notices.Count > 0 && !pressed && !options.IsOpen && notices.Peek().IsCompleted)
+            {
+                var next = notices.Dequeue();
+                if (next.Status == TaskStatus.RanToCompletion) Notify(next.Result);
+            }
+            Bounds current;
+            bool wasBackground = background;
+            background = !host.TryGetFrame(out current);
+            if (background)
+            {
+                if (notifying)
+                {
+                    frame = host.WorkArea();
+                    if (frame.W > 0 && frame.H > 0)
+                    {
+                        Position(!wasBackground || !IsVisible);
+                        if (!IsVisible) Show();
+                    }
+                }
+                else if (IsVisible)
+                {
+                    CancelPress();
+                    options.IsOpen = false;
+                    Hide();
+                    Dismiss();
+                }
+                if (timer.Interval.TotalMilliseconds != 250) timer.Interval = TimeSpan.FromMilliseconds(250);
+                if (now >= nextCheck)
+                {
+                    nextCheck = now + 4000;
+                    if (Host.IsAppOpen()) lastSeen = now;
+                    else if (now - lastSeen > (started ? 5000 : 75000)) Close();
+                }
+                return;
+            }
+            lastSeen = now;
+            if (timer.Interval.TotalMilliseconds != 70) timer.Interval = TimeSpan.FromMilliseconds(70);
+            frame = current;
+            bool appearing = !IsVisible;
+            if (appearing)
+            {
+                Position(true);
+                Show();
+            }
+            Position(appearing || summon || wasBackground);
+            if (!started)
+            {
+                started = true;
+                string sound = personal.SoundPath(prefs.CustomSound);
+                if (sound == null && prefs.CustomSound != null)
+                {
+                    prefs.CustomSound = null;
+                    SaveSelection();
+                }
+                voice.Select(prefs.Sound, sound);
+                Request(false, false);
+            }
+            if (forceCard)
+            {
+                forceCard = false;
+                Request(false, true);
+            }
+            if (dismissAt > 0 && now >= dismissAt && !options.IsOpen && !portrait.Bubble.IsMouseOver) Dismiss();
+        }
+
+        private void Position(bool force)
+        {
+            double factor = frame.Fit(portrait.Width, portrait.Height);
+            if (factor <= 0) return;
+            widthPx = (int)Math.Round(portrait.Width * factor);
+            heightPx = (int)Math.Round(portrait.Height * factor);
+            bool left = !background && prefs.X == 0;
+            if (!pressed && portrait.IsLeft != left) portrait.Mirror(left);
+            // WPF sizes are device independent. Win32 window coordinates are in
+            // physical pixels. Reconcile them again after crossing displays.
+            var source = PresentationSource.FromVisual(this);
+            double scale = source == null ? frame.Scale : source.CompositionTarget.TransformToDevice.M11;
+            if (Math.Abs(widthPx / scale - Width) > 0.1 || Math.Abs(heightPx / scale - Height) > 0.1)
+            {
+                Width = widthPx / scale;
+                Height = heightPx / scale;
+                force = true;
+            }
+            host.Place(frame.X + (int)Math.Round((background ? 1 : prefs.X) * (frame.W - widthPx)),
+                frame.Y + (int)Math.Round((background ? 1 : prefs.Y) * (frame.H - heightPx)), force);
+        }
+
+        private void Press(object sender, MouseButtonEventArgs args)
+        {
+            args.Handled = true;
+            if (background) { Dismiss(); return; }
+            if (pressed || !host.TakePressPoint(out origin) || !portrait.Cat.CaptureMouse()) return;
+            initialX = prefs.X;
+            initialY = prefs.Y;
+            pressed = true;
+            moved = false;
+            portrait.Press(true);
+            voice.Play(true);
+        }
+
+        private void Move(object sender, MouseEventArgs args)
+        {
+            Host.XY cursor;
+            if (!pressed || !Host.GetCursorPos(out cursor)) return;
+            double dx = cursor.X - origin.X, dy = cursor.Y - origin.Y;
+            if (!moved && dx * dx + dy * dy < 9 * frame.Scale * frame.Scale) return;
+            if (!moved) Dismiss();
+            moved = true;
+            prefs.X = Bounds.Clamp(initialX + dx / Math.Max(1, frame.W - widthPx));
+            prefs.Y = Bounds.Clamp(initialY + dy / Math.Max(1, frame.H - heightPx));
+            Position(false);
+        }
+
+        private void Release(object sender, MouseButtonEventArgs args)
+        {
+            if (!pressed) return;
+            args.Handled = true;
+            Move(sender, args);
+            pressed = false;
+            portrait.Cat.ReleaseMouseCapture();
+            portrait.Press(false);
+            voice.Play(false);
+            if (!moved) { Request(false, true); return; }
+            prefs.X = Bounds.Snap(prefs.X, frame.W, widthPx);
+            prefs.Y = Bounds.Snap(prefs.Y, frame.H, heightPx);
+            prefs.Write(file);
+            Position(true);
+        }
+
+        private void CancelPress()
+        {
+            if (!pressed) return;
+            pressed = false;
+            prefs.X = initialX;
+            prefs.Y = initialY;
+            portrait.Cat.ReleaseMouseCapture();
+            portrait.Press(false);
+        }
+
+        private void Dismiss()
+        {
+            notifying = false;
+            showingQuota = false;
+            dismissAt = 0;
+            portrait.Dismiss();
+        }
+
+        private void Card(Quota value)
+        {
+            notifying = false;
+            bool animate = !showingQuota || portrait.Bubble.Visibility != Visibility.Visible;
+            showingQuota = true;
+            portrait.ShowQuota(value, animate);
+            dismissAt = value == null ? 0 : clock.ElapsedMilliseconds + 6000;
+        }
+
+        // One preload per desktop session, then demand-driven checks. Rapid
+        // clicks share the pending read. No timer calls the CLI every minute.
+        private async void Request(bool force, bool display)
+        {
+            if (quota.InFlight) { if (display) Card(null); return; }
+            var cached = quota.Value;
+            if (cached != null && clock.ElapsedMilliseconds < quota.RetryAt)
+            {
+                if (display) Card(cached);
+                return;
+            }
+            if (!force && cached != null && cached.Error == null && !cached.Expired(DateTimeOffset.UtcNow))
+            {
+                if (display) Card(cached);
+                return;
+            }
+            if (display || showingQuota) Card(null);
+            using (var request = quota.Start())
+            {
+                var result = await Task.Run(() => Quota.Query(cli, directory, request.Token));
+                if (quota.Finish(request, result, clock.ElapsedMilliseconds) && showingQuota && IsVisible) Card(result);
+            }
+        }
+    }
+}

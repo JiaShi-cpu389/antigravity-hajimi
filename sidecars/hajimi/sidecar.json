@@ -1,0 +1,10 @@
+{
+  "display_name": "哈基米额度挂件",
+  "description": "在 Antigravity 前台窗口边缘显示哈基米。",
+  "command": "powershell.exe",
+  "args": [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+    "-ExecutionPolicy", "Bypass", "-File", "../../scripts/Hajimi.ps1", "-Action", "Run"
+  ],
+  "restart_policy": "on-failure"
+}
