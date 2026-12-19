@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -44,19 +45,39 @@ namespace Hajimi
     internal sealed class QuotaCache
     {
         private CancellationTokenSource pending;
+        private Quota preview;
         internal Quota Value { get; private set; }
         internal long RetryAt { get; private set; }
         internal bool InFlight { get { return pending != null; } }
 
         internal CancellationTokenSource Start()
         {
+            if (InFlight) throw new InvalidOperationException("额度查询已在进行中。");
+            preview = null;
             return pending = new CancellationTokenSource();
+        }
+
+        internal bool Preview(CancellationTokenSource request, Quota result)
+        {
+            if (pending == null || pending != request || result == null || result.Error != null) return false;
+            preview = result;
+            return true;
+        }
+
+        // Never present an earlier window as the result of a new query.
+        internal Quota WhileReading(DateTimeOffset now)
+        {
+            Quota result = preview ?? Value;
+            if (!InFlight || result == null || result.Error != null || now < result.Observed ||
+                now - result.Observed >= TimeSpan.FromMinutes(5) || result.ResetPassed(now)) return null;
+            return result;
         }
 
         internal bool Finish(CancellationTokenSource request, Quota result, long now)
         {
-            if (pending != request) return false;
+            if (pending == null || pending != request) return false;
             pending = null;
+            preview = null;
             Value = result;
             RetryAt = now + (result.Error == null ? 1500 : 5000);
             return true;
@@ -66,6 +87,7 @@ namespace Hajimi
         {
             var old = pending;
             pending = null;
+            preview = null;
             Value = null;
             RetryAt = 0;
             if (old != null) old.Cancel();
@@ -80,8 +102,12 @@ namespace Hajimi
 
         public bool Expired(DateTimeOffset now)
         {
-            return now - Observed >= TimeSpan.FromMinutes(1)
-                || Limits.Exists(limit => limit.Reset.HasValue && limit.Reset.Value <= now);
+            return now < Observed || now - Observed >= TimeSpan.FromMinutes(1) || ResetPassed(now);
+        }
+
+        internal bool ResetPassed(DateTimeOffset now)
+        {
+            return Limits.Exists(limit => limit.Reset.HasValue && limit.Reset.Value <= now);
         }
 
         public string Summary()
@@ -203,35 +229,83 @@ namespace Hajimi
 
         public static Quota Query(string executable, string directory, CancellationToken cancellation)
         {
+            return Query(executable, directory, cancellation, null);
+        }
+
+        // The CLI can print a complete success response well before it exits.
+        // Only a validated response may be previewed. The exit code and final
+        // output still decide what enters the cache.
+        internal static async Task<Quota> ReadUsage(TextReader reader, Action<Quota> preview)
+        {
+            const int maxChars = 1024 * 1024;
+            var buffer = new char[4096];
+            var json = new StringBuilder();
+            Quota parsed = null;
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            {
+                if (json.Length + count > maxChars) return Failed("额度数据过大");
+                json.Append(buffer, 0, count);
+                int end = count - 1;
+                while (end >= 0 && char.IsWhiteSpace(buffer[end])) end--;
+                if (end < 0) continue;
+                parsed = null;
+                if (preview == null || buffer[end] != '}') continue;
+                parsed = Parse(json.ToString());
+                if (parsed.Error != null) continue;
+                preview(parsed);
+                preview = null;
+            }
+            return parsed ?? Parse(json.ToString());
+        }
+
+        internal static Quota Query(string executable, string directory, CancellationToken cancellation, Action<Quota> preview)
+        {
             if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable))
                 return Failed("请安装 Antigravity CLI");
             if (cancellation.IsCancellationRequested) return Failed("已取消查询");
             try
             {
-                using (var process = QuietCli.Start(executable, directory))
+                // Usage from a separate script and the desktop UI share this
+                // budget. A busy installation must not spawn a second CLI.
+                using (var gate = new Mutex(false, Desktop.Channel(directory, "Usage")))
                 {
-                    Task<string> text = process.StandardOutput.ReadToEndAsync();
-                    Task<string> errors = process.StandardError.ReadToEndAsync();
-                    using (cancellation.Register(process.Stop))
+                    // A just-cancelled read can still be releasing its handles.
+                    try { if (!gate.WaitOne(200)) return Failed("正在查额度，请稍后再试"); }
+                    catch (AbandonedMutexException) { /* This thread now owns the mutex. */ }
+                    try
                     {
-                        if (!process.WaitForExit(20000))
-                        {
-                            process.Stop();
-                            return Failed("查询超时，请稍后重试");
-                        }
                         if (cancellation.IsCancellationRequested) return Failed("已取消查询");
-                        if (!Task.WaitAll(new Task[] { text, errors }, 1500))
-                            return Failed("额度服务没有响应");
-                        if (process.ExitCode == 0) return Parse(text.Result);
-                        string error = errors.Result.ToLowerInvariant();
-                        if (error.Contains("sign in") || error.Contains("login") || error.Contains("not authenticated"))
-                            return Failed("请先运行 agy login");
-                        if (error.Contains("unknown command")) return Failed("请升级 Antigravity CLI");
-                        return Failed("查询失败，请稍后重试");
+                        return RunQuery(executable, directory, cancellation, preview);
                     }
+                    finally { gate.ReleaseMutex(); }
                 }
             }
             catch (Exception) { return Failed("暂时无法读取额度"); }
+        }
+
+        private static Quota RunQuery(string executable, string directory, CancellationToken cancellation, Action<Quota> preview)
+        {
+            using (var process = QuietCli.Start(executable, directory))
+            using (cancellation.Register(process.Stop))
+            {
+                Task<Quota> text = ReadUsage(process.StandardOutput, preview);
+                Task<string> errors = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(20000))
+                {
+                    process.Stop();
+                    return Failed("查询超时，请稍后重试");
+                }
+                if (cancellation.IsCancellationRequested) return Failed("已取消查询");
+                if (!Task.WaitAll(new Task[] { text, errors }, 1500))
+                    return Failed("额度服务没有响应");
+                if (process.ExitCode == 0) return text.Result;
+                string error = errors.Result.ToLowerInvariant();
+                if (error.Contains("sign in") || error.Contains("login") || error.Contains("not authenticated"))
+                    return Failed("请先运行 agy login");
+                if (error.Contains("unknown command")) return Failed("请升级 Antigravity CLI");
+                return Failed("查询失败，请稍后重试");
+            }
         }
     }
 }

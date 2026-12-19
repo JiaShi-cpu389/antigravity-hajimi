@@ -185,7 +185,9 @@ namespace Hajimi
         private void Run(Action action)
         {
             try { action(); }
-            catch (Exception e) { MessageBox.Show(this, e.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
+            catch (InvalidDataException e) { MessageBox.Show(this, e.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
+            catch (Exception) { MessageBox.Show(this, "操作未完成，请检查文件格式和目录权限。", Title,
+                MessageBoxButton.OK, MessageBoxImage.Warning); }
         }
 
         private void OnKey(object sender, KeyEventArgs e)

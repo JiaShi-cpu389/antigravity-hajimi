@@ -1,5 +1,20 @@
 # Local installation settings and generated output
 local.json
+settings.json
+config.json
+hooks.json
+credentials.json
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.pfx
+*.pem
+*.key
+custom/
+sidecar_data/
 *.exe
 *.dll
 *.pdb

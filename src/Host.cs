@@ -1,8 +1,11 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
+using Microsoft.Win32.SafeHandles;
 
 namespace Hajimi
 {
@@ -35,6 +38,8 @@ namespace Hajimi
     {
         private const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
         private const int SWP_NOACTIVATE = 0x0010, SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004;
+        private const int WS_EX_TOPMOST = 0x0008;
+        private const uint QueryLimitedInformation = 0x1000;
         private const int WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
         private const int WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203;
 
@@ -60,12 +65,15 @@ namespace Hajimi
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
             int x, int y, int w, int h, int flags);
         [DllImport("user32.dll")] internal static extern bool GetCursorPos(out XY point);
+        [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder path, ref int size);
 
         private readonly IntPtr hwnd;
         private readonly int self;
-        private IntPtr active, lastWindow;
-        private int lastPid = -1;
-        private bool isApp;
+        private IntPtr active;
+        private int activePid;
+        private readonly ForegroundIdentity identity = new ForegroundIdentity();
         private int placedX = int.MinValue, placedY = int.MinValue;
 
         internal Host(Window overlay)
@@ -102,8 +110,66 @@ namespace Hajimi
             return (IntPtr)MA_NOACTIVATE;
         }
 
-        // Read only the foreground window's process name and rectangle. No window
-        // titles, accessibility tree, screenshots or debugging ports are needed.
+        // The foreground window belongs to this interactive session. Inspect only
+        // its executable name, never the window title or the app's UI tree.
+        internal static bool? IsAntigravity(int pid)
+        {
+            if (pid <= 0) return null;
+            using (var process = OpenProcess(QueryLimitedInformation, false, pid))
+            {
+                if (!process.IsInvalid)
+                {
+                    var path = new StringBuilder(1024);
+                    int size = path.Capacity;
+                    if (QueryFullProcessImageName(process, 0, path, ref size))
+                        return string.Equals(Path.GetFileName(path.ToString()), "Antigravity.exe",
+                            StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            // ProcessName on .NET Framework can also be obtained from the
+            // process list when direct access to the host is restricted.
+            try
+            {
+                using (var process = Process.GetProcessById(pid))
+                    return string.Equals(process.ProcessName, "Antigravity", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            return null;
+        }
+
+        // Do not turn a transient lookup failure into a permanent negative cache.
+        internal sealed class ForegroundIdentity
+        {
+            private IntPtr lastWindow;
+            private int lastPid;
+            private bool? match;
+            private long retry;
+
+            internal bool Matches(IntPtr window, int pid, long now, Func<int, bool?> identify)
+            {
+                if (window == IntPtr.Zero || pid <= 0) return false;
+                if (window != lastWindow || pid != lastPid || (!match.HasValue && now >= retry))
+                {
+                    match = identify(pid);
+                    lastWindow = window;
+                    lastPid = pid;
+                    retry = now + 750;
+                }
+                return match == true;
+            }
+        }
+
+        private static readonly Func<int, bool?> Identify = IsAntigravity;
+        private readonly Stopwatch age = Stopwatch.StartNew();
+
+        private bool HasActiveWindow()
+        {
+            int pid;
+            return active != IntPtr.Zero && GetWindowThreadProcessId(active, out pid) != 0 && pid == activePid;
+        }
+
         internal bool TryGetFrame(out Bounds frame)
         {
             frame = new Bounds();
@@ -112,23 +178,11 @@ namespace Hajimi
             if (front == IntPtr.Zero || GetWindowThreadProcessId(front, out pid) == 0) return false;
             if (pid != self)
             {
-                if (front != lastWindow || pid != lastPid)
-                {
-                    lastWindow = front;
-                    lastPid = pid;
-                    isApp = false;
-                    try
-                    {
-                        using (var process = Process.GetProcessById(pid))
-                            isApp = string.Equals(process.ProcessName, "Antigravity", StringComparison.OrdinalIgnoreCase);
-                    }
-                    catch (ArgumentException) { }
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { }
-                }
-                if (!isApp) return false;
+                if (!identity.Matches(front, pid, age.ElapsedMilliseconds, Identify)) return false;
                 active = front;
+                activePid = pid;
             }
+            else if (!HasActiveWindow()) return false;
             return Measure(active, out frame);
         }
 
@@ -158,16 +212,21 @@ namespace Hajimi
 
         internal void Place(int x, int y, bool force)
         {
-            if (!force && placedX == x && placedY == y) return;
-            if (SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER))
+            // Only touch the overlay. Native ownership of a higher-integrity
+            // host may be denied, and is not necessary for a foreground pet.
+            bool restore = (GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+            if (!force && !restore && placedX == x && placedY == y) return;
+            if (SetWindowPos(hwnd, restore ? new IntPtr(-1) : IntPtr.Zero, x, y, 0, 0,
+                SWP_NOACTIVATE | SWP_NOSIZE | (restore ? 0 : SWP_NOZORDER)))
             {
                 placedX = x;
                 placedY = y;
             }
         }
 
-        internal static bool IsAppOpen()
+        internal bool IsAppOpen()
         {
+            if (HasActiveWindow()) return true;
             var processes = Process.GetProcessesByName("Antigravity");
             foreach (var p in processes) p.Dispose();
             return processes.Length > 0;

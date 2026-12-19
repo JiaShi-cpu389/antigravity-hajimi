@@ -32,7 +32,8 @@ namespace Hajimi
         private Bounds frame;
         private int widthPx, heightPx;
         private long nextCheck, dismissAt, lastSeen, saveAt;
-        private bool started, forceCard, showingQuota, pressed, moved, notifying, background;
+        private bool started, seenApp, forceCard, showingQuota, pressed, moved, notifying, background;
+        private Quota pendingCard;
         private Host.XY origin;
         private double initialX, initialY;
 
@@ -144,6 +145,7 @@ namespace Hajimi
 
         private void Notify(string message)
         {
+            pendingCard = null;
             showingQuota = false;
             portrait.ShowReminder(message, true);
             notifying = true;
@@ -165,6 +167,7 @@ namespace Hajimi
 
         private void Say(string text)
         {
+            pendingCard = null;
             notifying = false;
             showingQuota = false;
             portrait.ShowText(text, true);
@@ -249,11 +252,12 @@ namespace Hajimi
                 if (now >= nextCheck)
                 {
                     nextCheck = now + 4000;
-                    if (Host.IsAppOpen()) lastSeen = now;
-                    else if (now - lastSeen > (started ? 5000 : 75000)) Close();
+                    if (host.IsAppOpen()) { seenApp = true; lastSeen = now; }
+                    else if (now - lastSeen > (seenApp ? 5000 : 75000)) Close();
                 }
                 return;
             }
+            seenApp = true;
             lastSeen = now;
             if (timer.Interval.TotalMilliseconds != 70) timer.Interval = TimeSpan.FromMilliseconds(70);
             frame = current;
@@ -267,6 +271,7 @@ namespace Hajimi
             if (!started)
             {
                 started = true;
+                Request(false, false);
                 string sound = personal.SoundPath(prefs.CustomSound);
                 if (sound == null && prefs.CustomSound != null)
                 {
@@ -274,13 +279,13 @@ namespace Hajimi
                     SaveSelection();
                 }
                 voice.Select(prefs.Sound, sound);
-                Request(false, false);
             }
             if (forceCard)
             {
                 forceCard = false;
                 Request(false, true);
             }
+            if (pendingCard != null && quota.WhileReading(DateTimeOffset.UtcNow) == null) PendingCard();
             if (dismissAt > 0 && now >= dismissAt && !options.IsOpen && !portrait.Bubble.IsMouseOver) Dismiss();
         }
 
@@ -360,41 +365,53 @@ namespace Hajimi
 
         private void Dismiss()
         {
+            pendingCard = null;
             notifying = false;
             showingQuota = false;
             dismissAt = 0;
             portrait.Dismiss();
         }
 
-        private void Card(Quota value)
+        private void PendingCard()
+        {
+            Card(quota.WhileReading(DateTimeOffset.UtcNow), true);
+        }
+
+        private void Card(Quota value, bool updating = false)
         {
             notifying = false;
             bool animate = !showingQuota || portrait.Bubble.Visibility != Visibility.Visible;
             showingQuota = true;
-            portrait.ShowQuota(value, animate);
-            dismissAt = value == null ? 0 : clock.ElapsedMilliseconds + 6000;
+            pendingCard = updating ? value : null;
+            portrait.ShowQuota(value, animate, updating);
+            dismissAt = updating ? 0 : clock.ElapsedMilliseconds + 6000;
         }
 
         // One preload per desktop session, then demand-driven checks. Rapid
         // clicks share the pending read. No timer calls the CLI every minute.
         private async void Request(bool force, bool display)
         {
-            if (quota.InFlight) { if (display) Card(null); return; }
+            if (quota.InFlight) { if (display) PendingCard(); return; }
             var cached = quota.Value;
-            if (cached != null && clock.ElapsedMilliseconds < quota.RetryAt)
+            var now = DateTimeOffset.UtcNow;
+            if (cached != null && clock.ElapsedMilliseconds < quota.RetryAt &&
+                (cached.Error != null || !cached.Expired(now)))
             {
                 if (display) Card(cached);
                 return;
             }
-            if (!force && cached != null && cached.Error == null && !cached.Expired(DateTimeOffset.UtcNow))
+            if (!force && cached != null && cached.Error == null && !cached.Expired(now))
             {
                 if (display) Card(cached);
                 return;
             }
-            if (display || showingQuota) Card(null);
             using (var request = quota.Start())
             {
-                var result = await Task.Run(() => Quota.Query(cli, directory, request.Token));
+                if (display || showingQuota) PendingCard();
+                var result = await Task.Run(() => Quota.Query(cli, directory, request.Token, value =>
+                    Dispatcher.BeginInvoke(new Action(() => {
+                        if (quota.Preview(request, value) && showingQuota && IsVisible) PendingCard();
+                    }))));
                 if (quota.Finish(request, result, clock.ElapsedMilliseconds) && showingQuota && IsVisible) Card(result);
             }
         }

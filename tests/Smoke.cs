@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
@@ -35,6 +36,34 @@ namespace Hajimi
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int size, out int used);
 
+        private static readonly string[] ProxyNames = { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" };
+
+        private static void ProxyPolicy()
+        {
+            var saved = ProxyNames.Select(name => Environment.GetEnvironmentVariable(name)).ToArray();
+            try
+            {
+                foreach (string name in ProxyNames) Environment.SetEnvironmentVariable(name, "test-" + name);
+                foreach (bool sidecar in new[] { false, true })
+                foreach (bool configured in new[] { false, true })
+                {
+                    string[] block = QuietCli.QueryEnvironment(sidecar, configured).Split('\0');
+                    foreach (string name in ProxyNames)
+                    {
+                        bool present = block.Contains(name + "=test-" + name);
+                        Check(present == (sidecar && !configured), "Only inherit App overrides without a Windows proxy");
+                    }
+                }
+                Check(ProxyNames.All(name => Environment.GetEnvironmentVariable(name) == "test-" + name),
+                    "Building a CLI environment must not change the parent proxy");
+            }
+            finally
+            {
+                for (int i = 0; i < ProxyNames.Length; i++)
+                    Environment.SetEnvironmentVariable(ProxyNames[i], saved[i]);
+            }
+        }
+
         // Run this test executable as the offline CLI. Never open a test window, even
         // when desktop creation is unavailable on a restricted Windows installation.
         private static int ProbeCli()
@@ -45,7 +74,9 @@ namespace Hajimi
                 && name.ToString().StartsWith("Hajimi-Usage-", StringComparison.Ordinal);
             if (!Console.IsOutputRedirected || !Console.IsErrorRedirected || !Console.IsInputRedirected) return 2;
             if (Environment.GetEnvironmentVariable("AGY_CLI_DISABLE_AUTO_UPDATE") != "true") return 3;
-            if (Environment.GetEnvironmentVariable("HAJIMI_TEST_UNICODE") != "测试 = 中文 路径") return 4;
+            if (Environment.GetEnvironmentVariable("XDG_CACHE_HOME") != "测试 = 中文 路径") return 4;
+            if (Environment.GetEnvironmentVariable("HAJIMI_PRIVATE_TEST") != null) return 5;
+            if (ProxyNames.Any(key => Environment.GetEnvironmentVariable(key) != null)) return 6;
             Console.Error.WriteLine("probe diagnostics");
             Console.Write(Response("{\"window\":\"weekly\",\"remaining_count\":" + (isolated ? 1 : 0) + "}"));
             return 0;
@@ -82,25 +113,107 @@ namespace Hajimi
             Check(Quota.Query("", data, CancellationToken.None).Error != null, "Missing CLI");
             Check(Quota.Query(typeof(Smoke).Assembly.Location, data, new CancellationToken(true)).Error != null, "Cancelled call");
             const string optOut = "AGY_CLI_DISABLE_AUTO_UPDATE";
-            const string probeKey = "HAJIMI_TEST_UNICODE";
+            const string probeKey = "XDG_CACHE_HOME";
+            const string unrelated = "HAJIMI_PRIVATE_TEST";
             string previous = Environment.GetEnvironmentVariable(optOut);
             string oldProbe = Environment.GetEnvironmentVariable(probeKey);
+            string oldPrivate = Environment.GetEnvironmentVariable(unrelated);
+            const string sidecar = "ANTIGRAVITY_EXECUTABLE_DATA_DIR";
+            string oldSidecar = Environment.GetEnvironmentVariable(sidecar);
+            string oldProxy = Environment.GetEnvironmentVariable("HTTPS_PROXY");
             Quota probe;
             try
             {
                 Environment.SetEnvironmentVariable(optOut, "false");
                 Environment.SetEnvironmentVariable(probeKey, "测试 = 中文 路径");
+                Environment.SetEnvironmentVariable(unrelated, "test-only");
+                Environment.SetEnvironmentVariable(sidecar, null);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", "unrelated-shell");
                 probe = Quota.Query(typeof(Smoke).Assembly.Location, data, CancellationToken.None);
-                Check(probe.Error == null, "Only the child opts out of updates and inherits Unicode values");
+                Check(probe.Error == null, "Child inherits Unicode settings but not private values or shell proxy");
                 Check(Environment.GetEnvironmentVariable(optOut) == "false", "Parent update preference is unchanged");
+                Check(Environment.GetEnvironmentVariable(unrelated) == "test-only", "No change to the parent environment");
+                using (var gate = new Mutex(true, Desktop.Channel(data, "Usage")))
+                {
+                    try
+                    {
+                        var busy = Task.Run(() => Quota.Query(typeof(Smoke).Assembly.Location, data, CancellationToken.None));
+                        Check(busy.Wait(2000) && busy.Result.Error == "正在查额度，请稍后再试",
+                            "Overlapping external query does not start another CLI");
+                    }
+                    finally { gate.ReleaseMutex(); }
+                }
             }
             finally
             {
                 Environment.SetEnvironmentVariable(optOut, previous);
                 Environment.SetEnvironmentVariable(probeKey, oldProbe);
+                Environment.SetEnvironmentVariable(unrelated, oldPrivate);
+                Environment.SetEnvironmentVariable(sidecar, oldSidecar);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", oldProxy);
             }
             Check(probe.Error == null && probe.Limits.Count == 1, "Offline CLI redirects all three standard handles");
             Check(probe.Limits[0].Count == 1, "Quota process uses an inactive Windows desktop");
+        }
+
+        private sealed class ChunkReader : TextReader
+        {
+            private readonly Queue<string> chunks;
+            internal ChunkReader(params string[] parts) { chunks = new Queue<string>(parts); }
+            public override Task<int> ReadAsync(char[] buffer, int index, int count)
+            {
+                if (chunks.Count == 0) return Task.FromResult(0);
+                string part = chunks.Dequeue();
+                part.CopyTo(0, buffer, index, part.Length);
+                return Task.FromResult(part.Length);
+            }
+        }
+
+        private static void QuotaPreview()
+        {
+            string json = Response("{\"window\":\"weekly\",\"remaining_fraction\":0.75}");
+            int early = 0;
+            var valid = Quota.ReadUsage(new ChunkReader(json.Substring(0, 12), json.Substring(12), "\r\n"),
+                q => { early++; Check(q.Limits[0].Remaining == "75%", "Complete preview"); }).Result;
+            Check(early == 1 && valid.Error == null, "Chunked output is previewed once");
+            var invalid = Quota.ReadUsage(new ChunkReader("{", "bad}"), q => early++).Result;
+            Check(early == 1 && invalid.Error != null, "No invalid preview");
+            var tail = Quota.ReadUsage(new ChunkReader(json, "invalid"), q => early++).Result;
+            Check(tail.Error != null, "Extra output cannot poison the cache");
+            var cache = new QuotaCache();
+            var now = DateTimeOffset.UtcNow;
+            valid.Observed = now.AddSeconds(-90);
+            using (var first = cache.Start()) cache.Finish(first, valid, 0);
+            using (var pending = cache.Start())
+            {
+                Check(valid.Expired(now) && cache.WhileReading(now) == valid, "Recent prior value while refreshing");
+                Check(cache.WhileReading(valid.Observed.AddMinutes(5)) == null, "Too old to preview");
+                Check(cache.WhileReading(valid.Observed.AddSeconds(-1)) == null, "Reject future observations");
+                valid.Limits[0].Reset = now;
+                Check(cache.WhileReading(now) == null, "Reset invalidates a previous value immediately");
+                var next = Quota.Parse(json);
+                Check(cache.Preview(pending, next) && cache.WhileReading(next.Observed) == next &&
+                    cache.Value == valid, "Early result is not committed until the CLI succeeds");
+                cache.Clear();
+                Check(!cache.Preview(pending, next) && cache.WhileReading(now) == null && cache.Value == null,
+                    "Late output cannot undo clear");
+            }
+        }
+
+        private static void HostIdentity()
+        {
+            Check(Host.IsAntigravity(0) == null, "Reject missing foreground process");
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                Check(Host.IsAntigravity(self.Id) == false, "Unrelated process is not a desktop host");
+            var identity = new Host.ForegroundIdentity();
+            int probes = 0;
+            Func<int, bool?> lookup = pid => { probes++; return probes == 1 ? (bool?)null : pid == 2; };
+            Check(!identity.Matches(new IntPtr(1), 2, 0, lookup), "Temporary error stays hidden");
+            Check(!identity.Matches(new IntPtr(1), 2, 500, lookup) && probes == 1, "Bounded retry rate");
+            Check(identity.Matches(new IntPtr(1), 2, 800, lookup), "Recover on the same foreground window");
+            Check(identity.Matches(new IntPtr(1), 2, 3000, lookup) && probes == 2, "Avoid repeated lookups");
+            Check(!identity.Matches(new IntPtr(1), 3, 3001, lookup), "Reused handle must match its new process");
+            Check(identity.Matches(new IntPtr(4), 2, 3002, lookup), "Switch to a new host immediately");
         }
 
         private static void Notifications(string data)
@@ -519,6 +632,17 @@ namespace Hajimi
                     Child = new Viewbox { Child = portrait }, Background = Portrait.ColorBrush(i == 0 ? "#151927" : "#fafafa") });
             }
             Save(test, 924, 308, Path.Combine(data, "layouts.png"));
+            var pending = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (Quota quota in new[] { example, dual })
+            {
+                bool dark = quota == dual;
+                var portrait = new Portrait(assets, dark);
+                portrait.ShowQuota(quota, false, true);
+                pending.Children.Add(new Border { Width = 308, Height = 308,
+                    Child = new Viewbox { Child = portrait }, Background = Portrait.ColorBrush(dark ? "#151927" : "#fafafa") });
+            }
+            Save(pending, 616, 308, Path.Combine(data, "updating.png"));
+            Check(File.Exists(Path.Combine(data, "updating.png")), "Pending quota cards");
             Check(File.Exists(Path.Combine(data, "preview.png")), "WPF rendered preview");
         }
 
@@ -530,7 +654,10 @@ namespace Hajimi
             {
                 string assets = Path.Combine(args[0], "assets"), output = args[1];
                 Directory.CreateDirectory(output);
+                ProxyPolicy();
                 Parser(output);
+                QuotaPreview();
+                HostIdentity();
                 Notifications(output);
                 ClearCache();
                 State(assets, output);
@@ -540,7 +667,7 @@ namespace Hajimi
                 BubbleHits(assets);
                 Scales(assets, output);
                 Render(assets, output);
-                Console.WriteLine("PASS: " + passed + " checks, three WPF previews.");
+                Console.WriteLine("PASS: " + passed + " checks, four WPF previews.");
                 return 0;
             }
             catch (Exception e)

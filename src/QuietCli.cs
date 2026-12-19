@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
@@ -53,18 +52,80 @@ namespace Hajimi
         private const uint CreateNoWindow = 0x08000000;
         private const uint CreateUnicodeEnvironment = 0x00000400;
 
-        // Only this usage query opts out of the CLI's background self-update.
-        // Do not change the environment of the widget, shell or other sessions.
+        // Pass only the system, user-profile and networking settings needed by
+        // the official CLI. Do not copy unrelated keys from a development shell.
+        private static readonly string[] UsageVariables = {
+            "SystemRoot", "WINDIR", "SystemDrive", "ComSpec", "PATH", "PATHEXT",
+            "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+            "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH",
+            "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+            "LANG", "LC_ALL", "TZ",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "AGY_HOME", "ANTIGRAVITY_HOME", "GEMINI_CLI_HOME"
+        };
+
+        private static readonly string[] ProxyVariables = {
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
+        };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UserProxyConfig
+        {
+            public int AutoDetect;
+            public IntPtr AutoConfigUrl, Proxy, Bypass;
+        }
+
+        [DllImport("winhttp.dll")]
+        private static extern bool WinHttpGetIEProxyConfigForCurrentUser(out UserProxyConfig config);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalFree(IntPtr memory);
+
+        // The App and agy can both use Windows settings. Do not translate a
+        // PAC, a bypass list or a protocol-specific proxy into one fixed URL.
+        // Check only for their presence, never copy an address into the widget.
+        private static bool HasWindowsProxy()
+        {
+            UserProxyConfig config;
+            if (!WinHttpGetIEProxyConfigForCurrentUser(out config)) return false;
+            try
+            {
+                return config.Proxy != IntPtr.Zero || config.AutoConfigUrl != IntPtr.Zero || config.AutoDetect != 0;
+            }
+            finally
+            {
+                if (config.Proxy != IntPtr.Zero) GlobalFree(config.Proxy);
+                if (config.AutoConfigUrl != IntPtr.Zero) GlobalFree(config.AutoConfigUrl);
+                if (config.Bypass != IntPtr.Zero) GlobalFree(config.Bypass);
+            }
+        }
+
         private static string QueryEnvironment()
         {
+            // Only an App sidecar should inherit the App's environment-only
+            // proxy. An installer or diagnostic shell can have unrelated values.
+            bool sidecar = !string.IsNullOrWhiteSpace(
+                Environment.GetEnvironmentVariable("ANTIGRAVITY_EXECUTABLE_DATA_DIR"));
+            return QueryEnvironment(sidecar, sidecar && HasWindowsProxy());
+        }
+
+        internal static string QueryEnvironment(bool sidecar, bool windowsProxy)
+        {
             var variables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
-                variables[(string)entry.Key] = (string)entry.Value;
+            CopySettings(variables, UsageVariables);
+            if (sidecar && !windowsProxy) CopySettings(variables, ProxyVariables);
             variables["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
             var block = new StringBuilder();
             foreach (var pair in variables)
                 block.Append(pair.Key).Append('=').Append(pair.Value).Append('\0');
             return block.Append('\0').ToString();
+        }
+
+        private static void CopySettings(IDictionary<string, string> variables, string[] names)
+        {
+            foreach (string name in names)
+            {
+                string value = Environment.GetEnvironmentVariable(name);
+                if (!string.IsNullOrEmpty(value)) variables[name] = value;
+            }
         }
 
         internal static QuietCli Start(string executable, string directory)

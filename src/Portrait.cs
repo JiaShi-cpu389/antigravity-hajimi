@@ -238,7 +238,7 @@ namespace Hajimi
             copy.Children.Add(line);
         }
 
-        internal void ShowQuota(Quota quota, bool animate)
+        internal void ShowQuota(Quota quota, bool animate, bool updating = false)
         {
             if (quota == null || quota.Error != null)
             {
@@ -247,18 +247,20 @@ namespace Hajimi
                 return;
             }
             copy.Children.Clear();
+            string progress = updating ? quota.Observed.LocalDateTime.ToString("HH:mm:ss") + " · 更新中" : null;
             if (quota.Limits.Count == 1)
             {
                 var row = quota.Limits[0];
-                Line("Gemini · " + row.Name + "剩余", 45, body, true, 500);
+                Line(updating ? row.Name + " · 更新中" : "Gemini · " + row.Name + "剩余", 45, body, true, 500);
                 Line(row.Remaining, 98, ink, true, 536);
                 if (row.Fraction.HasValue) Bar(row.Fraction.Value);
-                if (row.Reset.HasValue) Line(row.ResetLabel, 40, sub, false, 490);
+                if (updating) Line("查询于 " + quota.Observed.LocalDateTime.ToString("HH:mm:ss"), 40, sub, false, 490);
+                else if (row.Reset.HasValue) Line(row.ResetLabel, 40, sub, false, 490);
             }
             else
             {
                 int n = quota.Limits.Count;
-                Line("Gemini 剩余额度", 44, sub, true, 470);
+                Line(progress ?? "Gemini 剩余额度", 44, sub, true, 470);
                 foreach (Limit row in quota.Limits)
                 {
                     Line(row.Name + "  " + row.Remaining, n > 2 ? 48 : 56, ink, true, 520);

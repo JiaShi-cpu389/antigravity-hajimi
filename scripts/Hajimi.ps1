@@ -44,18 +44,18 @@ if ($Action -eq 'Exit') {
     if ([Hajimi.Desktop]::Signal($data, 'Exit')) { return '已通知哈基米退出。' }
     return '哈基米未运行。'
 }
-$launch = @{ FilePath = $exe; WorkingDirectory = $data; WindowStyle = 'Hidden'; PassThru = $true }
-if (-not $fromInstall) {
-    $launch.ArgumentList = @('"{0}"' -f $root) + @('"{0}"' -f $data) + @('"{0}"' -f $cli)
-}
 if ($Action -eq 'Run') {
-    # Fallback entry point for an unmodified plugin. Install.ps1 registers
-    # the native program directly to avoid a second resident process.
-    $process = Start-Process @launch -Wait
-    if ($process.ExitCode -ne 0) { throw "挂件退出码 $($process.ExitCode)" }
+    # A source-only sidecar runs WPF on the existing STA thread. Installed
+    # sidecars still start the native executable directly, without PowerShell.
+    $code = [Hajimi.Desktop]::Main([string[]]@($root, $data, $cli))
+    if ($code -ne 0) { throw "挂件退出码 $code" }
     return
 }
 if (-not [Hajimi.Desktop]::Signal($data, $Action)) {
+    $launch = @{ FilePath = $exe; WorkingDirectory = $data; WindowStyle = 'Hidden'; PassThru = $true }
+    if (-not $fromInstall) {
+        $launch.ArgumentList = @('"{0}"' -f $root) + @('"{0}"' -f $data) + @('"{0}"' -f $cli)
+    }
     $process = Start-Process @launch
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while (-not [Hajimi.Desktop]::Signal($data, $Action)) {

@@ -79,7 +79,17 @@ namespace Hajimi
             EventWaitHandle signal;
             string target = action == "Status" ? "Exit" : action;
             if (!EventWaitHandle.TryOpenExisting(Channel(data, target), out signal)) return false;
-            using (signal) return action == "Status" || signal.Set();
+            using (signal)
+            {
+                if (action == "Exit")
+                {
+                    // A replacement can start before the UI timer sees Exit.
+                    EventWaitHandle live;
+                    if (EventWaitHandle.TryOpenExisting(Channel(data, "Live"), out live))
+                        using (live) live.Reset();
+                }
+                return action == "Status" || signal.Set();
+            }
         }
 
         private static EventWaitHandle Acquire(string data)
@@ -88,12 +98,20 @@ namespace Hajimi
             // old executable has released its handles. Do not hold a reference
             // to the old event while waiting for that handoff.
             string channel = Channel(data, "Exit");
+            string live = Channel(data, "Live");
             for (int attempt = 0; attempt <= 25; attempt++)
             {
                 bool created;
                 var handle = new EventWaitHandle(false, EventResetMode.AutoReset, channel, out created);
                 if (created) return handle;
                 handle.Dispose();
+                // A running UI needs no second WPF process. Reserve the longer
+                // handoff window for an instance that is starting or closing.
+                EventWaitHandle ready;
+                if (EventWaitHandle.TryOpenExisting(live, out ready))
+                {
+                    using (ready) if (ready.WaitOne(0)) return null;
+                }
                 if (attempt != 25) Thread.Sleep(100);
             }
             return null;
@@ -130,22 +148,34 @@ namespace Hajimi
                 if (exit == null) return 0;
                 using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, Channel(data, "Show")))
                 using (var refresh = new EventWaitHandle(false, EventResetMode.AutoReset, Channel(data, "Refresh")))
+                    return RunOverlay(root, data, cli, exit, show, refresh);
+            }
+        }
+
+        // Keep WPF out of the entry point used by short-lived notification hooks
+        // and duplicate launch attempts.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static int RunOverlay(string root, string data, string cli, EventWaitHandle exit,
+            EventWaitHandle show, EventWaitHandle refresh)
+        {
+            try
+            {
+                Directory.CreateDirectory(data);
+                using (var live = new EventWaitHandle(false, EventResetMode.ManualReset, Channel(data, "Live")))
                 {
-                    try
-                    {
-                        Directory.CreateDirectory(data);
-                        var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-                        app.MainWindow = new Overlay(root, data, cli, exit, show, refresh);
-                        return app.Run();
-                    }
-                    catch (Exception e)
-                    {
-                        // Do not persist the command response or personal information.
-                        try { File.WriteAllText(Path.Combine(data, "startup.log"), e.GetType().Name); }
-                        catch (Exception) { }
-                        return 1;
-                    }
+                    var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                    app.MainWindow = new Overlay(root, data, cli, exit, show, refresh);
+                    app.MainWindow.Closing += delegate { live.Reset(); };
+                    live.Set();
+                    return app.Run();
                 }
+            }
+            catch (Exception e)
+            {
+                // Do not persist the command response or personal information.
+                try { File.WriteAllText(Path.Combine(data, "startup.log"), e.GetType().Name); }
+                catch (Exception) { }
+                return 1;
             }
         }
     }

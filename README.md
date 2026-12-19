@@ -80,13 +80,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 ## 额度和隐私
 
 - 挂件每次查询只调用一次官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)，只显示 Gemini 分组的额度。查询失败会显示提示。
-- 每次启动后第一次跟随窗口时预读一次。点开气泡时，60 秒内的有效结果可以复用。到达重置时间后会重新查询。正在进行的查询会合并，闲置时不轮询。
+- 挂件常驻一个进程，查询时才启动 CLI，收到提醒事件时会短暂运行钩子。首次跟随窗口时预读一次，之后按需查询，闲置时不轮询。连续点击共用正在进行的查询。
+- 60 秒内可直接显示有效结果。刷新时，若上次读数距今不足 5 分钟且尚未到达重置时间，气泡会先显示该读数、查询时间和「更新中」。CLI 输出完整的新额度后立即预览，正常退出后才写入缓存。重置时间一到，旧读数就不再用于预览。
 - 为避免短暂弹出 Windows Terminal，挂件只给本次额度查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，跳过 CLI 的后台更新检查。正常使用 CLI 时仍按原有设置更新。查询进程在独立的 Windows 桌面中运行，系统限制创建桌面时退回隐藏窗口的启动方式。
 - 挂件只在进程内存里缓存额度。右键选择「清除额度缓存」会取消当前查询、清除上次结果和重试等待时间。下次点击重新查询。退出挂件也会清空缓存，个人设置、自定义内容和 CLI 登录状态不受影响。
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。登录和额度请求由官方 CLI 处理。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
 - 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 只记录位置、形象、角色与气泡大小、音效和提醒开关。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
+
+### 额度查询走哪条网络
+
+[Windows 版 Antigravity 2.39.0 及以上](https://antigravity.google/docs/troubleshooting/)使用系统代理。挂件优先让官方 CLI 按当前用户的 Windows 网络设置连接。挂件不绑定任何代理软件，不保存代理地址，也不修改系统或客户端设置。
+
+从终端或安装程序手动启动挂件时，查询不会继承终端的代理变量。由 Antigravity 自动启动时，只有在 Windows 未配置手动代理、自动配置脚本或自动检测时，才会向 CLI 传递客户端提供的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。查询失败时，挂件会提示错误，不会自行切换到其他线路重试。
+
+`agy.exe` 单独建立连接。若 VPN 或网络工具按应用分流，请把 `agy.exe` 和 Antigravity 的桌面端及后台服务放在同一条规则中。按域名分流或使用自动代理脚本时，实际出口取决于各自的请求和网络规则。
 
 ## 修改与验证
 
@@ -99,7 +108,7 @@ agy plugin validate --strict .
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Smoke.ps1 -OutputDirectory ..\hajimi-tests
 ```
 
-诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Usage` 会单独发起一次真实查询。
+诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Usage` 会发起一次真实查询。若同一数据目录正在查询，命令会提示稍后重试。
 
 ```powershell
 Push-Location (Join-Path $HOME '.gemini\config\plugins\antigravity-hajimi')
