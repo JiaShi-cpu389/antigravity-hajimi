@@ -4,7 +4,7 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-[安装](#安装) · [使用说明](#怎么玩) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.0 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.0/antigravity-hajimi-1.2.0.zip)** · [安装](#安装) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -17,10 +17,10 @@
 ## 安装
 
 1. 在 Windows 10 或 11 的 64 位桌面环境安装支持 [Sidecars](https://antigravity.google/docs/sidecars/) 的 Antigravity 桌面客户端，登录后在「设置 → 模型配额与用量」确认能看到 Gemini 额度。
-2. 将整个仓库解压到本地，双击 `install.cmd`。安装程序调用 Windows 自带的 .NET Framework 4.8 编译器，在当前用户的[全局插件目录](https://antigravity.google/docs/plugins/)安装并启用挂件，无需管理员权限。
+2. 完整解压安装包，打开 `antigravity-hajimi` 文件夹，双击 `install.cmd`。安装程序调用 Windows 自带的 .NET Framework 4.8 编译器，在当前用户的[全局插件目录](https://antigravity.google/docs/plugins/)安装并启用挂件，无需管理员权限。
 3. 切到 Antigravity，哈基米默认待在窗口右下角。若客户端没有自动加载插件，请重新打开 Antigravity。
 
-**无需单独安装 CLI。** 默认优先读取桌面端的额度。若已安装 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本，安装程序还会利用它校验插件，并在桌面端无法提供额度时用它查询。请确保两端登录同一账号，以免显示另一个账号的额度。
+**无需单独安装 CLI。** 如果电脑上已有 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本，安装程序会用它校验插件，并将它设为备用查询方式。请确保两端登录同一账号，以免显示另一个账号的额度。
 
 如希望安装和使用时都只用桌面端，请在仓库根目录运行 `.\install.cmd -DesktopOnly`。重新安装时会保留这个选择。以后用 `-AgyPath` 指定 CLI 可以重新启用备用查询。
 
@@ -50,6 +50,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | <img src="docs/quota-weekly.png" width="320" alt="仅显示本周剩余额度、进度条和重置时间"> | <img src="docs/quota-dual.png" width="320" alt="同一气泡分别显示 5 小时和本周的剩余额度与重置时间"> |
 
 *图中的百分比和时间均为演示数据。实际显示取决于当前账号返回的额度信息。*
+
+### 额度获取原理
+
+**左键查看**时，哈基米通过反重力桌面端的本地接口读取 Gemini 额度摘要，优先复用客户端已有的数据，在气泡里显示剩余额度和重置时间。读取成功时无需启动 CLI。
+
+**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询。
 
 ## 调整大小
 
@@ -82,9 +88,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ## 额度和隐私
 
-- **左键查看**时，挂件向正在运行的 Antigravity 本机服务读取 Gemini 额度摘要。无需打开设置面板。**右键刷新**会请桌面端主动更新，可能产生网络流量。挂件启动和闲置时都不查额度，连续点击会合并。
-- 桌面端读取已在 Windows 版 Antigravity 2.42.0 验证。客户端内部的 `RetrieveUserQuotaSummary` 接口可能随版本变化。若接口不可用、超时或未返回有效额度，已配置 CLI 的挂件会尝试一次官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。仅桌面端模式会直接提示读取失败。
-- 挂件常驻一个进程。读取桌面端额度时无需启动 CLI。启用备用查询时，CLI 的有效结果可复用 60 秒，并且只为本次查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
+- 桌面端读取已在 Windows 版 Antigravity 2.42.0 验证。客户端内部的 `RetrieveUserQuotaSummary` 接口可能随版本变化。仅桌面端模式下，读取失败时挂件会直接提示。
+- 挂件常驻一个进程，连续点击会合并为一次查询。备用 CLI 的有效结果可复用 60 秒，期间仍优先尝试桌面端。挂件只为本次 CLI 查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
 - 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。右键「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新」。
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
