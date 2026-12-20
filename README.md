@@ -16,13 +16,29 @@
 
 ## 安装
 
+**正常使用只需登录反重力桌面端，无需单独安装或登录 CLI。**
+
 1. 在 Windows 10 或 11 的 64 位桌面环境安装支持 [Sidecars](https://antigravity.google/docs/sidecars/) 的 Antigravity 桌面客户端，登录后在「设置 → 模型配额与用量」确认能看到 Gemini 额度。
 2. 完整解压安装包，打开 `antigravity-hajimi` 文件夹，双击 `install.cmd`。安装程序调用 Windows 自带的 .NET Framework 4.8 编译器，在当前用户的[全局插件目录](https://antigravity.google/docs/plugins/)安装并启用挂件，无需管理员权限。
 3. 切到 Antigravity，哈基米默认待在窗口右下角。若客户端没有自动加载插件，请重新打开 Antigravity。
 
-**无需单独安装 CLI。** 如果电脑上已有 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本，安装程序会用它校验插件，并将它设为备用查询方式。请确保两端登录同一账号，以免显示另一个账号的额度。
+### 备用 CLI 登录
 
-如希望安装和使用时都只用桌面端，请在仓库根目录运行 `.\install.cmd -DesktopOnly`。重新安装时会保留这个选择。以后用 `-AgyPath` 指定 CLI 可以重新启用备用查询。
+安装程序检测到 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本时，会用它校验插件并启用备用查询。CLI 可复用 Windows 凭据管理器中已有的有效登录状态。挂件不会主动发起登录。
+
+桌面端暂时读不到额度时，挂件才会尝试备用 CLI。**只有 CLI 尚未登录、已退出或登录已过期时，才需要手动登录。** 看到气泡提示「请先运行 `agy login`」时，请按以下步骤操作。
+
+1. 打开 PowerShell，运行 `agy login`。
+2. 在浏览器中选择**与反重力桌面端相同的 Google 账号**，按提示完成授权。
+3. 回到 PowerShell，运行 `agy login --status` 检查登录状态。若没有显示文字，可运行 `$LASTEXITCODE`，返回 `0` 表示已登录。确认后，右键点击哈基米，选择「刷新 Gemini 额度」。
+
+若 PowerShell 找不到 `agy`，可在 `agy.exe` 所在目录打开 PowerShell，将命令中的 `agy` 换成 `.\agy.exe`。若使用 1.5.22 至 1.5.27 版，请直接运行 `agy` 并按提示登录，或升级到支持 `agy login` 的版本。详见 [官方登录说明](https://antigravity.google/docs/install/?tab=cli)和 [CLI 更新日志](https://antigravity.google/docs/changelog/?tab=cli)。
+
+### 可选安装参数
+
+后装 CLI 的用户可重新运行 `install.cmd` 让挂件识别它。如果此前选择了仅桌面端模式，或安装程序找不到 CLI，请用下方的 `-AgyPath` 指定路径。
+
+如希望安装和使用时都只用桌面端，请在仓库根目录运行 `.\install.cmd -DesktopOnly`。重新安装时会保留这个选择。
 
 自定义 CLI 和数据目录时，可在仓库根目录运行下列命令。相对路径以安装包根目录为起点。以下示例把 `Tools` 和 `HajimiData` 放在与源码文件夹同一级的位置。
 
@@ -74,7 +90,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 **左键查看**时，哈基米通过反重力桌面端的本地接口读取 Gemini 额度摘要，优先复用客户端已有的数据，在气泡里显示剩余额度和重置时间。读取成功时无需启动 CLI。
 
-**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询额度。
+**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询额度。如遇登录提示，请参阅[备用 CLI 登录](#备用-cli-登录)。
 
 ## 调整大小
 
