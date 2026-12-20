@@ -32,7 +32,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ## 更新设置
 
-**从 v1.2.0 或更早版本升级，需要先手动安装一次 v1.2.1。** 沿用原数据目录即可保留个人设置、台词、形象和音效。此后默认静默更新，右键点击哈基米即可查看当前版本和调整更新方式。
+> [!IMPORTANT]
+> **自行修改源码或内置素材时，请右键点击哈基米，关闭「自动检查更新」。** 只关闭「静默自动更新」会切换到提醒模式。
+>
+> **Fork 后，自动检查和手动更新默认仍指向原仓库 [JiaShi-cpu389/antigravity-hajimi](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。** 安装原仓库的正式版会覆盖已安装副本中的改动。要保留自己的修改，建议在自己的源码中合并上游改动，再运行 `install.cmd`。
+
+**从 v1.2.0 或更早版本升级，需要先手动安装一次 v1.2.1。** 沿用原数据目录即可保留个人设置和通过右键菜单添加的台词、形象及音效。此后默认静默更新，右键点击哈基米即可查看当前版本和调整更新方式。
 
 | 想要的效果 | 右键菜单设置 |
 | --- | --- |
@@ -42,7 +47,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。手动操作可随时发起，错过气泡可右键选择「更新至…」。若新版未自动加载，请重新打开反重力。
 
-更新检查通过系统网络设置访问 GitHub 的[公开 Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与额度查询相互独立。挂件不会向 GitHub 发送登录凭据、额度或会话内容。安装前会核对 ZIP 的 SHA-256、[作者签名](src/Publisher.cs)（RSA-PSS）和包内版本。校验失败时停止安装。自动更新只作用于已安装的插件副本，直接改过内置文件的用户可关闭自动检查。
+更新检查通过系统网络设置访问 GitHub 的[公开 Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与额度查询相互独立。挂件不会向 GitHub 发送登录凭据、额度或会话内容。安装前会核对 ZIP 的 SHA-256、[作者签名](src/Publisher.cs)（RSA-PSS）和包内版本。校验失败时停止安装。
 
 ## 怎么玩
 
@@ -117,6 +122,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 备用 CLI 仅在需要时单独建立连接，优先使用 [Windows 系统网络设置](https://antigravity.google/docs/troubleshooting/)。若使用按应用分流的 VPN，可将 `agy.exe` 与 Antigravity 的后台服务放入同一规则，或选择仅桌面端模式。
 
 ## 修改与验证
+
+自行维护源码时，请先[关闭自动检查更新](#更新设置)。
 
 修改 [assets/quotes.json](assets/quotes.json) 中的 `text` 可换台词，`\n` 表示换行。内置台词和个人台词机会相同，只差换行的台词只计一次。重启挂件或增删、修改台词时会开始新一轮。重新运行 `install.cmd` 更新本机副本。只改台词时，下次点击气泡即可读取新内容。
 
