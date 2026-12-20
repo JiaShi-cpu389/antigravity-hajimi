@@ -28,6 +28,10 @@ namespace Hajimi
         private readonly VoiceBank voice;
         private readonly Options options;
         private readonly Personal personal;
+        private readonly Updates updates;
+        private long nextUpdate = 15000;
+        private bool updateBubble, confirming;
+        private string updateMessage;
         private PersonalWindow manager;
         private Bounds frame;
         private int widthPx, heightPx;
@@ -47,6 +51,7 @@ namespace Hajimi
             directory = data;
             file = Path.Combine(data, "settings.json");
             prefs = Preferences.Read(file);
+            updates = new Updates(root, data, prefs);
             string assets = Path.Combine(root, "assets");
             personal = new Personal(data);
             quotes = new QuoteBook(Path.Combine(assets, "quotes.json"), personal);
@@ -79,6 +84,7 @@ namespace Hajimi
             portrait.Cat.LostMouseCapture += delegate { if (pressed) CancelPress(); };
             portrait.Bubble.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 e.Handled = true;
+                if (updateBubble) { Dismiss(); StartUpdate(true); return; }
                 if (notifying) { Dismiss(); return; }
                 Say(quotes.Next());
             };
@@ -91,6 +97,7 @@ namespace Hajimi
                 options.IsOpen = false;
                 if (manager != null) manager.Close();
                 if (receiver != null) receiver.Dispose();
+                updates.Dispose();
                 if (saveAt != 0) prefs.Write(file);
                 quota.Clear();
                 voice.Dispose();
@@ -109,7 +116,7 @@ namespace Hajimi
 
         private void Menu()
         {
-            options.Open(prefs, () => Request(true, true),
+            options.Build(prefs, () => Request(true, true),
                 index => { prefs.Skin = index; SelectSkin(null); },
                 percent => { prefs.CharacterPercent = percent; ResizeView(false); },
                 percent => { prefs.BubblePercent = percent; ResizeView(true); },
@@ -122,7 +129,71 @@ namespace Hajimi
                 Manage,
                 () => { prefs.X = prefs.Y = 1; prefs.Write(file); Position(true); },
                 Close,
-                () => { forceCard = false; quota.Clear(); Say("额度缓存已清除"); });
+                () => { forceCard = false; quota.Clear(); Say("额度缓存已清除"); },
+                () => {
+                    prefs.Write(file);
+                    updates.SettingsChanged();
+                    if (updateBubble) Dismiss();
+                    nextUpdate = clock.ElapsedMilliseconds + 2000;
+                },
+                updates.Button, updates.CanStart ? (Action)(() => StartUpdate(true)) : null);
+            options.IsOpen = true;
+        }
+
+        private bool ConfirmUpdate(ReleaseInfo offer)
+        {
+            if (!IsVisible || background) return false;
+            confirming = true;
+            try
+            {
+                string message = string.Format("当前版本 v{0}，发现新版本 {1}。\n\n从 GitHub 下载约 {2:F1} MB，" +
+                    "验证作者签名后安装。保留你的设置和自定义内容。\n\n现在下载并安装吗？",
+                    ReleaseInfo.Current, offer.Tag, offer.Bytes / 1048576.0);
+                return MessageBox.Show(this, message, "哈基米额度挂件 · 手动更新",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK;
+            }
+            finally { confirming = false; }
+        }
+
+        private async void StartUpdate(bool manual)
+        {
+            if (!updates.CanStart) return;
+            if (manual)
+            {
+                if (updateBubble) Dismiss();
+                updateMessage = null;
+                Say("正在检查更新…");
+            }
+            await updates.Run(manual, item => {
+                Dismiss();
+                if (!ConfirmUpdate(item)) return false;
+                Say("正在下载并校验…");
+                return true;
+            });
+            if (manual) updateMessage = updates.Message;
+        }
+
+        private void CheckUpdates(long now)
+        {
+            if (confirming || pressed || options.IsOpen || manager != null || notifying || notices.Count != 0 ||
+                quota.InFlight || saveAt != 0) return;
+            if (updateMessage != null)
+            {
+                Say(updateMessage);
+                updateMessage = null;
+                return;
+            }
+            if (!prefs.AutoCheckUpdates || !updates.CanStart || portrait.Bubble.Visibility == Visibility.Visible) return;
+            if (now >= nextUpdate)
+            {
+                nextUpdate = now + 60000;
+                StartUpdate(false);
+            }
+            string tag = updates.TakeBubble();
+            if (tag == null) return;
+            updateBubble = true;
+            portrait.ShowUpdate(tag, true);
+            dismissAt = now + 12000;
         }
 
         private void ResizeView(bool bubble)
@@ -145,6 +216,7 @@ namespace Hajimi
 
         private void Notify(string message)
         {
+            updateBubble = false;
             pendingCard = null;
             showingQuota = false;
             portrait.ShowReminder(message, true);
@@ -167,6 +239,7 @@ namespace Hajimi
 
         private void Say(string text)
         {
+            updateBubble = false;
             pendingCard = null;
             notifying = false;
             showingQuota = false;
@@ -213,6 +286,7 @@ namespace Hajimi
         private void Tick(object sender, EventArgs args)
         {
             if (exit.WaitOne(0)) { Close(); return; }
+            if (confirming) return;
             bool summon = show.WaitOne(0);
             if (refresh.WaitOne(0))
             {
@@ -286,6 +360,7 @@ namespace Hajimi
             }
             if (pendingCard != null && quota.WhileReading(DateTimeOffset.UtcNow) == null) PendingCard();
             if (dismissAt > 0 && now >= dismissAt && !options.IsOpen && !portrait.Bubble.IsMouseOver) Dismiss();
+            CheckUpdates(now);
         }
 
         private void Position(bool force)
@@ -364,6 +439,7 @@ namespace Hajimi
 
         private void Dismiss()
         {
+            updateBubble = false;
             pendingCard = null;
             notifying = false;
             showingQuota = false;
@@ -378,6 +454,7 @@ namespace Hajimi
 
         private void Card(Quota value, bool updating = false)
         {
+            updateBubble = false;
             notifying = false;
             bool animate = !showingQuota || portrait.Bubble.Visibility != Visibility.Visible;
             showingQuota = true;

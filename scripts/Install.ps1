@@ -4,16 +4,21 @@ param(
     [string] $DataDir,
     [string] $ConfigDir = (Join-Path $HOME '.gemini\config'),
     [switch] $DesktopOnly,
-    [switch] $NoStart
+    [switch] $NoStart,
+    [string] $UpgradeFrom
 )
 $ErrorActionPreference = 'Stop'
 if ($DesktopOnly -and $AgyPath) { throw '仅桌面端模式无需指定 -AgyPath，请选择其中一项。' }
+if ($UpgradeFrom -and ($AgyPath -or $DataDir -or $DesktopOnly -or -not $NoStart)) {
+    throw '挂件内升级会保留当前安装配置。'
+}
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
     $call = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-ConfigDir',$ConfigDir)
     if ($AgyPath) { $call += @('-AgyPath',$AgyPath) }
     if ($DataDir) { $call += @('-DataDir',$DataDir) }
     if ($DesktopOnly) { $call += '-DesktopOnly' }
     if ($NoStart) { $call += '-NoStart' }
+    if ($UpgradeFrom) { $call += @('-UpgradeFrom',$UpgradeFrom) }
     & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" @call
     if ($LASTEXITCODE -ne 0) { throw '安装未完成。' }
     return
@@ -153,6 +158,14 @@ function Get-HajimiConfig([string] $Original) {
     return $json.Serialize($cfg)
 }
 
+if ($UpgradeFrom) {
+    # Never use an outstanding update prompt to recreate a removed plugin
+    # or downgrade an installation that has since changed.
+    $existing = Get-Content -LiteralPath (Join-Path $folder 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $incoming = Get-Content -LiteralPath (Join-Path $source 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not [IO.File]::Exists($localFile) -or $existing.version -cne $UpgradeFrom -or
+        [version]$incoming.version -le [version]$UpgradeFrom) { throw '已安装的版本发生变化，请重新打开反重力。' }
+}
 if ([IO.Directory]::Exists($folder)) {
     $present = Get-Item -LiteralPath $folder -Force
     if ($present.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "目标目录是链接，未覆盖 $folder" }
@@ -162,7 +175,7 @@ if ([IO.Directory]::Exists($folder)) {
     }
     if ([IO.File]::Exists($localFile)) {
         $previous = Get-Content -LiteralPath $localFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (-not $AgyPath -and -not $DesktopOnly) {
+        if (-not $UpgradeFrom -and -not $AgyPath -and -not $DesktopOnly) {
             if ($previous.desktopOnly) { $DesktopOnly = $true }
             elseif ($previous.cliPath) {
                 $oldTool = Resolve-HajimiPath $folder $previous.cliPath
@@ -173,10 +186,10 @@ if ([IO.Directory]::Exists($folder)) {
     }
 }
 if ($source -eq $folder) { throw '请从解压后的独立源码目录运行安装程序。' }
-$cli = if ($DesktopOnly) { '' } else { Resolve-HajimiCli $AgyPath }
+$cli = if ($DesktopOnly -or $UpgradeFrom) { '' } else { Resolve-HajimiCli $AgyPath }
 $data = Get-HajimiDataDirectory $DataDir
 $before = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
-$after = Get-HajimiConfig $before
+$after = if ($UpgradeFrom) { $before } else { Get-HajimiConfig $before }
 function Test-HajimiPlugin([string] $Root) {
     $meta = Get-Content -LiteralPath (Join-Path $Root 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $launch = Get-Content -LiteralPath (Join-Path $Root 'sidecars\hajimi\sidecar.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -209,22 +222,26 @@ if ([IO.Directory]::Exists((Join-Path $folder 'bin')) -and
     throw '安装目录 bin 是链接，未覆盖。'
 }
 $binary = New-HajimiBinary -Source $source -Data $folder
-[IO.Directory]::CreateDirectory($data) | Out-Null
-$paths = [ordered]@{
-    cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
-    dataDir = Get-HajimiRelativePath $data 'data'
+if ($UpgradeFrom -and [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -ne ($incoming.version + '.0')) {
+    throw '安装包和程序版本不一致。'
 }
-if ($DesktopOnly) { $paths['desktopOnly'] = $true }
-$local = $paths | ConvertTo-Json
+[IO.Directory]::CreateDirectory($data) | Out-Null
+if (-not $UpgradeFrom) {
+    $paths = [ordered]@{
+        cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
+        dataDir = Get-HajimiRelativePath $data 'data'
+    }
+    if ($DesktopOnly) { $paths['desktopOnly'] = $true }
+    $local = $paths | ConvertTo-Json
+}
 foreach ($relative in $files) {
     Write-HajimiFile (Join-Path $folder $relative) ([IO.File]::ReadAllBytes((Join-Path $source $relative)))
 }
-Write-HajimiFile $localFile ($utf8.GetBytes($local))
+if (-not $UpgradeFrom) { Write-HajimiFile $localFile ($utf8.GetBytes($local)) }
 $sidecar = 'sidecars\hajimi\sidecar.json'
 $entry = Get-Content -LiteralPath (Join-Path $source $sidecar) -Raw -Encoding UTF8 | ConvertFrom-Json
 $entry.command = '../../bin/' + [IO.Path]::GetFileName($binary)
 $entry.args = @()
-Write-HajimiFile (Join-Path $folder $sidecar) ($utf8.GetBytes(($entry | ConvertTo-Json -Depth 8)))
 # Native plugin hooks run in the plugin root. Use the installed GUI binary
 # directly so the notification needs neither a script host nor a console.
 $notify = [ordered]@{ type = 'command'; command = ('.\bin\' + [IO.Path]::GetFileName($binary) + ' --hook'); timeout = 3 }
@@ -236,6 +253,8 @@ $hooks = [ordered]@{
 }
 Write-HajimiFile (Join-Path $folder 'hooks.json') ($utf8.GetBytes(($hooks | ConvertTo-Json -Depth 8)))
 Write-HajimiFile (Join-Path $folder 'plugin.json') ([IO.File]::ReadAllBytes((Join-Path $source 'plugin.json')))
+# Switch the App to the new binary only once the other files are ready.
+Write-HajimiFile (Join-Path $folder $sidecar) ($utf8.GetBytes(($entry | ConvertTo-Json -Depth 8)))
 Test-HajimiPlugin $folder
 
 if ($before -cne $after) {

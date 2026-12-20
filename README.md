@@ -4,7 +4,7 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.0 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.0/antigravity-hajimi-1.2.0.zip)** · [安装](#安装) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.1 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.1/antigravity-hajimi-1.2.1.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -29,6 +29,20 @@
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -AgyPath "..\Tools\agy.exe" -DataDir "..\HajimiData"
 ```
+
+## 更新设置
+
+**从 v1.2.0 或更早版本升级，需要先手动安装一次 v1.2.1。** 沿用原数据目录即可保留个人设置、台词、形象和音效。此后默认静默更新，右键点击哈基米即可查看当前版本和调整更新方式。
+
+| 想要的效果 | 右键菜单设置 |
+| --- | --- |
+| 静默更新（默认） | 同时开启「自动检查更新」和「静默自动更新」，发现正式新版后自动下载、校验并安装 |
+| 只提醒 | 保留「自动检查更新」，关闭「静默自动更新」。同一新版只提醒一次，点击气泡确认后才下载 |
+| 完全手动 | 关闭「自动检查更新」。需要时点击「手动更新」，有新版时确认后安装 |
+
+挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。手动操作可随时发起，错过气泡可右键选择「更新至…」。若新版未自动加载，请重新打开反重力。
+
+更新检查通过系统网络设置访问 GitHub 的[公开 Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与额度查询相互独立。挂件不会向 GitHub 发送登录凭据、额度或会话内容。安装前会核对 ZIP 的 SHA-256、[作者签名](src/Publisher.cs)（RSA-PSS）和包内版本。校验失败时停止安装。自动更新只作用于已安装的插件副本，直接改过内置文件的用户可关闭自动检查。
 
 ## 怎么玩
 
@@ -55,7 +69,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 **左键查看**时，哈基米通过反重力桌面端的本地接口读取 Gemini 额度摘要，优先复用客户端已有的数据，在气泡里显示剩余额度和重置时间。读取成功时无需启动 CLI。
 
-**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询。
+**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询额度。
 
 ## 调整大小
 
@@ -94,7 +108,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
-- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 只记录位置、形象、角色与气泡大小、音效和提醒开关。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
+- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 记录位置、形象、大小、音效、提醒和更新偏好。`update-state.json` 记录版本检查时间、候选版本、包大小、摘要和提醒、安装状态。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
 
 ### 额度查询走哪条网络
 

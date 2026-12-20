@@ -296,6 +296,15 @@ namespace Hajimi
             Reveal(animate);
         }
 
+        internal void ShowUpdate(string tag, bool animate)
+        {
+            copy.Children.Clear();
+            Line("哈基米有新版本", 53, body, true, 490);
+            Line(tag, 76, ink, true, 520);
+            Line("点击查看更新", 45, sub, false, 460);
+            Reveal(animate);
+        }
+
         internal void ShowText(string value, bool animate)
         {
             copy.Children.Clear();

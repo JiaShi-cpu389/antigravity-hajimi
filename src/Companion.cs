@@ -26,6 +26,8 @@ namespace Hajimi
             set { bubble = Math.Max(60, Math.Min(160, value)); }
         }
         public bool Reminders = true;
+        public bool AutoCheckUpdates = true;
+        public bool SilentUpdates = true;
         // Persisted IDs: 0 muted, 2 tone, 3 duck. ID 1 was retired.
         public int Sound = 2;
         public int Skin = 0;

@@ -186,8 +186,16 @@ namespace Hajimi
             };
         }
 
-        internal void Open(Preferences p, Action refresh, Action<int> skin, Action<int> size, Action<int> bubbleSize,
-            Action<int> sound, Action<bool> reminders, Action customize, Action reset, Action exit, Action clearCache)
+        private CheckBox Toggle(string label, bool enabled)
+        {
+            return new CheckBox { Content = label, IsChecked = enabled, Template = checkTemplate,
+                Cursor = Cursors.Hand, Foreground = foreground, BorderBrush = purple,
+                Margin = new Thickness(6, 7, 3, 4) };
+        }
+
+        internal void Build(Preferences p, Action refresh, Action<int> skin, Action<int> size, Action<int> bubbleSize,
+            Action<int> sound, Action<bool> reminders, Action customize, Action reset, Action exit, Action clearCache,
+            Action updateOptions, string updateLabel, Action update)
         {
             rows.Children.Clear();
             var quota = new UniformGrid { Rows = 1, Columns = 2 };
@@ -204,16 +212,42 @@ namespace Hajimi
             Choices(customSound ? "音效 · 自定义" : "音效", new[] { "静音", "嘀嘟", "鸭鸭" },
                 customSound ? -1 : Array.IndexOf(soundIds, p.Sound), index => sound(soundIds[index]));
             rows.Children.Add(ButtonFor("自定义台词、形象和音效…", false, customize));
-            var notify = new CheckBox { Content = "回复与提问提醒", IsChecked = p.Reminders, Template = checkTemplate,
-                Cursor = Cursors.Hand, Foreground = foreground, BorderBrush = purple, Margin = new Thickness(6, 7, 6, 4) };
+            var notify = Toggle("回复与提问提醒", p.Reminders);
             notify.Click += delegate { reminders(notify.IsChecked == true); };
             rows.Children.Add(notify);
+            var toggles = new UniformGrid { Rows = 1, Columns = 2 };
+            var check = Toggle("自动检查更新", p.AutoCheckUpdates);
+            check.ToolTip = "每 24 小时最多检查一次，关闭后仅手动更新。";
+            var silent = Toggle("静默自动更新", p.AutoCheckUpdates && p.SilentUpdates);
+            silent.ToolTip = "关闭后，有新版本时只用气泡提醒。";
+            silent.IsEnabled = p.AutoCheckUpdates;
+            silent.Opacity = silent.IsEnabled ? 1 : .45;
+            check.Click += delegate {
+                p.AutoCheckUpdates = check.IsChecked == true;
+                silent.IsEnabled = p.AutoCheckUpdates;
+                silent.Opacity = silent.IsEnabled ? 1 : .45;
+                silent.IsChecked = p.AutoCheckUpdates && p.SilentUpdates;
+                updateOptions();
+            };
+            silent.Click += delegate {
+                p.SilentUpdates = silent.IsChecked == true;
+                updateOptions();
+            };
+            toggles.Children.Add(check);
+            toggles.Children.Add(silent);
+            rows.Children.Add(toggles);
+            var version = new UniformGrid { Rows = 1, Columns = 2, Margin = new Thickness(0, 3, 0, 0) };
+            version.Children.Add(new TextBlock { Text = "当前 v" + ReleaseInfo.Current, Foreground = muted,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), FontSize = 12 });
+            var command = ButtonFor(updateLabel, true, update);
+            command.IsEnabled = update != null;
+            version.Children.Add(command);
+            rows.Children.Add(version);
             rows.Children.Add(new Border { Background = hover, Height = 1, Margin = new Thickness(2, 7, 2, 5) });
             var footer = new UniformGrid { Rows = 1, Columns = 2 };
             footer.Children.Add(ButtonFor("回到右下角", false, reset));
             footer.Children.Add(ButtonFor("退出挂件", false, exit));
             rows.Children.Add(footer);
-            IsOpen = true;
         }
     }
 }

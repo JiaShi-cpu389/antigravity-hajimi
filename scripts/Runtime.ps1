@@ -42,6 +42,7 @@ function New-HajimiBinary {
     $type = 'winexe'
     if ($Tests) {
         $files += Get-Item -LiteralPath (Join-Path $Source 'tests\Smoke.cs')
+        $files += Get-Item -LiteralPath (Join-Path $Source 'tests\Updates.cs')
         $main = 'Hajimi.Smoke'
         $type = 'exe'
     }
@@ -60,7 +61,7 @@ function New-HajimiBinary {
     $binary = Join-Path $bin "$main-$id.exe"
     if ([IO.File]::Exists($binary)) { return $binary }
     $compile = @('/nologo','/optimize+','/codepage:65001',"/target:$type","/main:$main","/win32manifest:$manifest")
-    foreach ($lib in 'System','System.Core','System.Xaml','System.Web.Extensions','WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework') {
+    foreach ($lib in 'System','System.Core','System.IO.Compression','System.Xaml','System.Web.Extensions','WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework') {
         $compile += "/reference:$framework\$lib.dll"
     }
     $temp = Join-Path $bin ([guid]::NewGuid().ToString('N') + '.exe')

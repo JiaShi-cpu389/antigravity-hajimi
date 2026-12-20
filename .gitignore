@@ -1,6 +1,7 @@
 # Local installation settings and generated output
 local.json
 settings.json
+update-state.json
 config.json
 hooks.json
 credentials.json
@@ -13,6 +14,9 @@ credentials.json
 *.pfx
 *.pem
 *.key
+*.dpapi
+*.p8
+*.sig
 custom/
 sidecar_data/
 *.exe

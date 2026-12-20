@@ -12,8 +12,9 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyTitle("哈基米额度挂件")]
 [assembly: AssemblyProduct("Antigravity Hajimi")]
 [assembly: AssemblyDescription("Gemini 剩余额度与重置时间")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace Hajimi
 {

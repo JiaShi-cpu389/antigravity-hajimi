@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 
 namespace Hajimi
 {
-    internal static class Smoke
+    internal static partial class Smoke
     {
         private static int passed;
         private static void Check(bool ok, string description)
@@ -471,6 +471,7 @@ namespace Hajimi
             Check(new Preferences().Sound == 2, "New installations default to the tone");
             File.WriteAllText(file, "{\"Sound\":1,\"CustomSound\":\"tap.wav\",\"Skin\":1}");
             var migrated = Preferences.Read(file);
+            Check(migrated.AutoCheckUpdates && migrated.SilentUpdates, "Existing installations default to silent updates");
             Check(migrated.Sound == 2 && migrated.CustomSound == "tap.wav" && migrated.Skin == 1,
                 "Retired sound falls back to the tone without changing other preferences");
             File.WriteAllText(file, "{\"Sound\":0}");
@@ -484,8 +485,10 @@ namespace Hajimi
             p.CharacterPercent = 85;
             p.BubblePercent = 130;
             p.Reminders = false;
+            p.AutoCheckUpdates = p.SilentUpdates = false;
             p.Write(file);
             p = Preferences.Read(file);
+            Check(!p.AutoCheckUpdates && !p.SilentUpdates, "Persist both update settings");
             Check(p.CharacterPercent == 85 && p.BubblePercent == 130 && !p.Reminders, "Independent scales and notification toggle");
             p.CharacterPercent = 800;
             p.BubblePercent = -1;
@@ -839,6 +842,7 @@ namespace Hajimi
                 HostIdentity();
                 Notifications(output);
                 ClearCache();
+                UpdateTests(assets, output);
                 State(assets, output);
                 PersonalData(assets, output);
                 Relocation(assets, output);
@@ -846,7 +850,7 @@ namespace Hajimi
                 BubbleHits(assets);
                 Scales(assets, output);
                 Render(assets, output);
-                Console.WriteLine("PASS: " + passed + " checks, four WPF previews.");
+                Console.WriteLine("PASS: " + passed + " checks, five WPF previews.");
                 return 0;
             }
             catch (Exception e)
