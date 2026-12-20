@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -37,6 +39,8 @@ namespace Hajimi
         private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int size, out int used);
 
         private static readonly string[] ProxyNames = { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" };
+        private const string AppAddress = "ANTIGRAVITY_LS_ADDRESS";
+        private const string AppSession = "ANTIGRAVITY_CSRF_TOKEN";
 
         private static void ProxyPolicy()
         {
@@ -77,6 +81,8 @@ namespace Hajimi
             if (Environment.GetEnvironmentVariable("XDG_CACHE_HOME") != "测试 = 中文 路径") return 4;
             if (Environment.GetEnvironmentVariable("HAJIMI_PRIVATE_TEST") != null) return 5;
             if (ProxyNames.Any(key => Environment.GetEnvironmentVariable(key) != null)) return 6;
+            if (Environment.GetEnvironmentVariable(AppAddress) != null ||
+                Environment.GetEnvironmentVariable(AppSession) != null) return 7;
             Console.Error.WriteLine("probe diagnostics");
             Console.Write(Response("{\"window\":\"weekly\",\"remaining_count\":" + (isolated ? 1 : 0) + "}"));
             return 0;
@@ -154,6 +160,168 @@ namespace Hajimi
             }
             Check(probe.Error == null && probe.Limits.Count == 1, "Offline CLI redirects all three standard handles");
             Check(probe.Limits[0].Count == 1, "Quota process uses an inactive Windows desktop");
+        }
+
+        private static string AppResult(string buckets, string name = "Gemini Models")
+        {
+            return "{\"response\":{\"groups\":[{\"displayName\":\"" + name +
+                "\",\"buckets\":[" + buckets + "]}]}}";
+        }
+
+        private static void DesktopParser()
+        {
+            const string week = "{\"bucketId\":\"gemini-weekly\",\"window\":\"weekly\",\"remainingFraction\":0.675,\"resetTime\":\"2099-07-03T12:15:35.123456Z\"}";
+            const string five = "{\"bucketId\":\"gemini-5h\",\"remainingCount\":\"7\"}";
+            Quota app = Quota.ParseDesktop(AppResult(week + "," + five + "," + week));
+            Check(app.FromDesktop && app.Error == null && app.Limits.Count == 2, "Read native groups, remove repeated windows");
+            Check(app.Limits[0].Name == "5 小时" && app.Limits[0].Remaining == "7 次", "App five-hour numeric string");
+            Check(app.Limits[1].Name == "本周" && app.Limits[1].Remaining == "67.5%", "App weekly fraction");
+            Check(app.Limits[1].Reset.Value.UtcDateTime.Minute == 15, "Full desktop reset timestamp");
+            Check(Quota.ParseDesktop(AppResult(week)).Limits.Count == 1, "Desktop can return only a weekly limit");
+            Check(Quota.ParseDesktop(AppResult(week, "Renamed")).Error == null, "Use stable bucket ids for translated groups");
+            Check(Quota.ParseDesktop(AppResult(week.Replace("0.675", "0"))).Limits[0].Remaining == "0%", "App empty quota");
+            Check(Quota.ParseDesktop(AppResult("{\"window\":\"weekly\",\"remainingAmount\":4}")).Limits[0].Count == 4, "App amount");
+            Check(Quota.ParseDesktop(AppResult(week.Replace("gemini-", "claude-"), "Claude")).Error != null, "Skip other model quotas");
+            Check(Quota.ParseDesktop(AppResult("{\"window\":\"weekly\",\"disabled\":true,\"remainingFraction\":1}")).Error != null,
+                "Skip disabled desktop bucket");
+            Check(Quota.ParseDesktop(AppResult("{\"window\":\"weekly\"}")).Error != null, "Missing remaining quota is not zero");
+            Check(Quota.ParseDesktop(AppResult(week.Replace("0.675", "1.2"))).Error != null, "Reject malformed desktop percentage");
+            Check(Quota.ParseDesktop(Response(week)).Error != null && Quota.Parse(AppResult(week)).Error != null,
+                "Response types cannot be interchanged");
+            Check(DesktopQuota.ReadBody(new MemoryStream(new byte[256 * 1024 + 1]), CancellationToken.None) == null,
+                "Bound the response even without Content-Length");
+        }
+
+        // Accept a single local request using a synthetic session and no App.
+        // Do not log the request or contact any real quota service in tests.
+        private static Quota LocalReply(string data, string cli, string reply, bool refresh,
+            bool redirect = false, Quota previous = null)
+        {
+            var server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            string address = server.LocalEndpoint.ToString();
+            string session = Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable(AppAddress, address);
+            Environment.SetEnvironmentVariable(AppSession, session);
+            try
+            {
+                var responder = Task.Run(() => {
+                    using (var socket = server.AcceptTcpClient())
+                    using (var stream = socket.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.ASCII))
+                    {
+                        stream.ReadTimeout = 3000;
+                        string first = reader.ReadLine();
+                        string line;
+                        int length = 0;
+                        bool signed = false;
+                        while (!string.IsNullOrEmpty(line = reader.ReadLine()))
+                        {
+                            if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                length = int.Parse(line.Split(':')[1]);
+                            if (line.Equals("x-codeium-csrf-token: " + session, StringComparison.OrdinalIgnoreCase))
+                                signed = true;
+                            if (line.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                var start = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+                                stream.Write(start, 0, start.Length);
+                            }
+                        }
+                        var body = new char[length];
+                        int read = reader.ReadBlock(body, 0, length);
+                        string status = redirect ? "302 Found\r\nLocation: http://" + address + "/other" : "200 OK";
+                        var result = Encoding.UTF8.GetBytes("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                            + Encoding.UTF8.GetByteCount(reply) + "\r\n\r\n" + reply);
+                        stream.Write(result, 0, result.Length);
+                        return signed && first.StartsWith("POST ") && first.Contains("/RetrieveUserQuotaSummary ") &&
+                            read == length && new string(body) == (refresh ? "{\"forceRefresh\":true}" : "{\"forceRefresh\":false}");
+                    }
+                });
+                var quota = Quota.Query(cli, data, CancellationToken.None, null, refresh, previous);
+                Check(responder.Wait(3500) && responder.Result, "One correctly scoped request with the expected refresh flag");
+                Check(!server.Pending(), "No redirects or automatic network retries");
+                return quota;
+            }
+            finally
+            {
+                server.Stop();
+                Environment.SetEnvironmentVariable(AppAddress, null);
+                Environment.SetEnvironmentVariable(AppSession, null);
+            }
+        }
+
+        private static void DesktopRequests(string data)
+        {
+            string loop = IPAddress.Loopback.ToString();
+            string v6 = "[" + IPAddress.IPv6Loopback + "]";
+            Check(DesktopQuota.Endpoint(loop + ":23456").IsLoopback, "App address");
+            Check(DesktopQuota.Endpoint("http://" + loop + ":23456").IsLoopback, "App HTTP address");
+            Check(DesktopQuota.Endpoint(v6 + ":23456").IsLoopback, "App IPv6 loopback address");
+            foreach (string bad in new[] { null, "", loop, loop + ":0", loop + ":65536", "example.invalid:23456",
+                "https://" + loop + ":23456", loop + ":1234/other", loop + ":23456?x", "test@" + loop + ":23456",
+                loop + ":1234#x", loop + ":23456\r\nHeader: x", loop + ".example.invalid:23456" })
+                Check(DesktopQuota.Endpoint(bad) == null, "Reject malformed / non-local authority");
+
+            const string week = "{\"bucketId\":\"gemini-weekly\",\"remainingFraction\":0.625,\"resetTime\":\"2099-08-20T16:45:00Z\"}";
+            var direct = LocalReply(data, "", AppResult(week), false);
+            Check(direct.Error == null && direct.FromDesktop && direct.Limits[0].Remaining == "62.5%", "Read without a CLI");
+            var cache = new QuotaCache();
+            using (var request = cache.Start()) cache.Finish(request, direct, 100);
+            Check(cache.Reuse(false, 101, direct.Observed), "Merge rapid clicks");
+            Check(!cache.Reuse(true, 101, direct.Observed), "Manual refresh after a normal click goes through");
+            using (var request = cache.Start()) cache.Finish(request, direct, 102, true);
+            Check(cache.Reuse(true, 103, direct.Observed), "Merge rapid refreshes");
+            Check(!cache.Reuse(false, 1700, direct.Observed), "Allow the next App read after the debounce");
+            Check(!cache.Reuse(true, 103, direct.Limits[0].Reset.Value), "Never suppress a crossed quota reset");
+            var forced = LocalReply(data, typeof(Smoke).Assembly.Location, AppResult(week), true);
+            Check(forced.Error == null && forced.FromDesktop, "Refresh stays in the App with a CLI installed");
+            Check(LocalReply(data, "", AppResult(week), false, true).Error != null, "Reject redirected result");
+            Check(LocalReply(data, "", AppResult(week.Replace("2099-", "2001-")), false).Error != null, "Reject expired quota");
+            Check(LocalReply(data, "", "not JSON", false).Error != null, "Desktop-only error on bad response");
+            string previous = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+            try
+            {
+                Environment.SetEnvironmentVariable("XDG_CACHE_HOME", "测试 = 中文 路径");
+                var fallback = LocalReply(data, typeof(Smoke).Assembly.Location, "{}", false);
+                Check(fallback.Error == null && !fallback.FromDesktop && fallback.Limits[0].Count == 1,
+                    "An invalid App response uses the configured CLI without forwarding App session values");
+                Check(LocalReply(data, "", "{}", false, previous: fallback) == fallback, "Avoid duplicate CLI lookups");
+                Check(LocalReply(data, "", AppResult(week), false, previous: fallback).FromDesktop,
+                    "Recovered desktop outranks a recent fallback");
+                Check(LocalReply(data, "", "{}", true, previous: fallback).Error != null, "Force ignores old fallback");
+                fallback.Observed = DateTimeOffset.UtcNow.AddMinutes(-2);
+                Check(LocalReply(data, "", "{}", false, previous: fallback).Error != null, "Expired fallback is not a fresh reply");
+            }
+            finally { Environment.SetEnvironmentVariable("XDG_CACHE_HOME", previous); }
+        }
+
+        private static void CancelDesktopRead(string data)
+        {
+            var server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            Environment.SetEnvironmentVariable(AppAddress, server.LocalEndpoint.ToString());
+            Environment.SetEnvironmentVariable(AppSession, Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var cancel = new CancellationTokenSource())
+                {
+                    Task<TcpClient> incoming = server.AcceptTcpClientAsync();
+                    var pending = Task.Run(() => Quota.Query(typeof(Smoke).Assembly.Location, data, cancel.Token));
+                    Check(incoming.Wait(3000), "Desktop query connected to the test server");
+                    using (var connection = incoming.Result)
+                    {
+                        cancel.Cancel();
+                        Check(pending.Wait(2000) && pending.Result.Error == "已取消查询",
+                            "Clearing a pending App request cancels it without starting a fallback");
+                    }
+                }
+            }
+            finally
+            {
+                server.Stop();
+                Environment.SetEnvironmentVariable(AppAddress, null);
+                Environment.SetEnvironmentVariable(AppSession, null);
+            }
         }
 
         private sealed class ChunkReader : TextReader
@@ -470,6 +638,9 @@ namespace Hajimi
                 Desktop.ReadInstall(Path.Combine(second, "plugin"), out moved, out tool);
                 Check(moved == Path.Combine(second, "个人 数据") && tool == Path.Combine(second, "Tools", "agy.exe"),
                     "Resolve the moved installation independently of the process working directory");
+                File.WriteAllText(Path.Combine(second, "plugin", "local.json"), "{\"dataDir\":\"../个人 数据\",\"desktopOnly\":true,\"cliPath\":\"../Tools/agy.exe\"}");
+                Desktop.ReadInstall(Path.Combine(second, "plugin"), out moved, out tool);
+                Check(tool == "" && moved == Path.Combine(second, "个人 数据"), "Desktop-only settings keep CLI disabled");
                 var restored = Preferences.Read(Path.Combine(moved, "settings.json"));
                 var next = new Personal(moved);
                 Check(next.SkinPath(restored.CustomSkin) != null && next.SoundPath(restored.CustomSound) != null &&
@@ -654,8 +825,16 @@ namespace Hajimi
             {
                 string assets = Path.Combine(args[0], "assets"), output = args[1];
                 Directory.CreateDirectory(output);
+                // A developer can launch the suite inside an App task.
+                Environment.SetEnvironmentVariable(AppAddress, null);
+                Environment.SetEnvironmentVariable(AppSession, null);
+                Environment.SetEnvironmentVariable("ANTIGRAVITY_EXECUTABLE_DATA_DIR", null);
+                foreach (var name in ProxyNames) Environment.SetEnvironmentVariable(name, null);
                 ProxyPolicy();
                 Parser(output);
+                DesktopParser();
+                DesktopRequests(output);
+                CancelDesktopRead(output);
                 QuotaPreview();
                 HostIdentity();
                 Notifications(output);

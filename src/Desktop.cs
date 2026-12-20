@@ -23,6 +23,7 @@ namespace Hajimi
         {
             public string dataDir { get; set; }
             public string cliPath { get; set; }
+            public bool desktopOnly { get; set; }
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -57,10 +58,11 @@ namespace Hajimi
         {
             var local = new JavaScriptSerializer().Deserialize<LocalPaths>(
                 File.ReadAllText(Path.Combine(root, "local.json")));
-            if (local == null || string.IsNullOrWhiteSpace(local.dataDir) || string.IsNullOrWhiteSpace(local.cliPath))
+            if (local == null || string.IsNullOrWhiteSpace(local.dataDir))
                 throw new InvalidDataException("挂件路径配置不完整。");
             data = DataRoot(Path.Combine(root, local.dataDir));
-            cli = Path.GetFullPath(Path.Combine(root, local.cliPath));
+            cli = local.desktopOnly || string.IsNullOrWhiteSpace(local.cliPath)
+                ? "" : Path.GetFullPath(Path.Combine(root, local.cliPath));
         }
 
         // Independent installations (including tests) never signal each other.
@@ -74,6 +76,13 @@ namespace Hajimi
             }
         }
 
+        // During a plugin upgrade the App can launch the new build before the
+        // old one exits. Only a ready instance of this build is a duplicate.
+        private static string ReadyChannel(string data)
+        {
+            return Channel(data, "Live." + typeof(Desktop).Module.ModuleVersionId.ToString("N"));
+        }
+
         public static bool Signal(string data, string action)
         {
             EventWaitHandle signal;
@@ -85,7 +94,7 @@ namespace Hajimi
                 {
                     // A replacement can start before the UI timer sees Exit.
                     EventWaitHandle live;
-                    if (EventWaitHandle.TryOpenExisting(Channel(data, "Live"), out live))
+                    if (EventWaitHandle.TryOpenExisting(ReadyChannel(data), out live))
                         using (live) live.Reset();
                 }
                 return action == "Status" || signal.Set();
@@ -98,7 +107,7 @@ namespace Hajimi
             // old executable has released its handles. Do not hold a reference
             // to the old event while waiting for that handoff.
             string channel = Channel(data, "Exit");
-            string live = Channel(data, "Live");
+            string live = ReadyChannel(data);
             for (int attempt = 0; attempt <= 25; attempt++)
             {
                 bool created;
@@ -161,7 +170,7 @@ namespace Hajimi
             try
             {
                 Directory.CreateDirectory(data);
-                using (var live = new EventWaitHandle(false, EventResetMode.ManualReset, Channel(data, "Live")))
+                using (var live = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyChannel(data)))
                 {
                     var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
                     app.MainWindow = new Overlay(root, data, cli, exit, show, refresh);

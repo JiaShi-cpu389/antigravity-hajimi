@@ -3,13 +3,16 @@ param(
     [string] $AgyPath,
     [string] $DataDir,
     [string] $ConfigDir = (Join-Path $HOME '.gemini\config'),
+    [switch] $DesktopOnly,
     [switch] $NoStart
 )
 $ErrorActionPreference = 'Stop'
+if ($DesktopOnly -and $AgyPath) { throw '仅桌面端模式无需指定 -AgyPath，请选择其中一项。' }
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
     $call = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-ConfigDir',$ConfigDir)
     if ($AgyPath) { $call += @('-AgyPath',$AgyPath) }
     if ($DataDir) { $call += @('-DataDir',$DataDir) }
+    if ($DesktopOnly) { $call += '-DesktopOnly' }
     if ($NoStart) { $call += '-NoStart' }
     & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" @call
     if ($LASTEXITCODE -ne 0) { throw '安装未完成。' }
@@ -21,6 +24,7 @@ $source = Split-Path -Parent $PSScriptRoot
 $name = 'antigravity-hajimi'
 $ConfigDir = Resolve-HajimiPath $source $ConfigDir
 $AgyPath = Resolve-HajimiPath $source $AgyPath
+if ($AgyPath -and -not [IO.File]::Exists($AgyPath)) { throw '没有找到指定的 Antigravity CLI。' }
 $DataDir = Resolve-HajimiPath $source $DataDir
 $folder = Join-Path $ConfigDir "plugins\$name"
 $settings = Join-Path $ConfigDir 'config.json'
@@ -158,18 +162,31 @@ if ([IO.Directory]::Exists($folder)) {
     }
     if ([IO.File]::Exists($localFile)) {
         $previous = Get-Content -LiteralPath $localFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (-not $AgyPath) { $AgyPath = Resolve-HajimiPath $folder $previous.cliPath }
+        if (-not $AgyPath -and -not $DesktopOnly) {
+            if ($previous.desktopOnly) { $DesktopOnly = $true }
+            elseif ($previous.cliPath) {
+                $oldTool = Resolve-HajimiPath $folder $previous.cliPath
+                if ([IO.File]::Exists($oldTool)) { $AgyPath = $oldTool }
+            }
+        }
         if (-not $DataDir) { $DataDir = Resolve-HajimiPath $folder $previous.dataDir }
     }
 }
 if ($source -eq $folder) { throw '请从解压后的独立源码目录运行安装程序。' }
-$cli = Resolve-HajimiCli $AgyPath
-if (-not $cli) { throw '请先安装 Antigravity CLI，或用 -AgyPath 指定 agy.exe。' }
+$cli = if ($DesktopOnly) { '' } else { Resolve-HajimiCli $AgyPath }
 $data = Get-HajimiDataDirectory $DataDir
 $before = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
 $after = Get-HajimiConfig $before
-$validation = & $cli plugin validate --strict --json $source
-if ($LASTEXITCODE -ne 0) { throw "插件校验失败 $validation" }
+function Test-HajimiPlugin([string] $Root) {
+    $meta = Get-Content -LiteralPath (Join-Path $Root 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $launch = Get-Content -LiteralPath (Join-Path $Root 'sidecars\hajimi\sidecar.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($meta.name -ne $name -or -not $launch.command) { throw '插件名称或启动入口不完整。' }
+    if ($cli) {
+        $validation = & $cli plugin validate --strict --json $Root
+        if ($LASTEXITCODE -ne 0) { throw "插件校验失败 $validation" }
+    }
+}
+Test-HajimiPlugin $source
 
 # Only the runtime files are installed. Local paths stay out of the source tree.
 $files = @('LICENSE','NOTICE','skills\hajimi\SKILL.md','scripts\Hajimi.ps1','scripts\Runtime.ps1',
@@ -193,10 +210,12 @@ if ([IO.Directory]::Exists((Join-Path $folder 'bin')) -and
 }
 $binary = New-HajimiBinary -Source $source -Data $folder
 [IO.Directory]::CreateDirectory($data) | Out-Null
-$local = [ordered]@{
-    cliPath = Get-HajimiRelativePath $cli 'cli'
+$paths = [ordered]@{
+    cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
     dataDir = Get-HajimiRelativePath $data 'data'
-} | ConvertTo-Json
+}
+if ($DesktopOnly) { $paths['desktopOnly'] = $true }
+$local = $paths | ConvertTo-Json
 foreach ($relative in $files) {
     Write-HajimiFile (Join-Path $folder $relative) ([IO.File]::ReadAllBytes((Join-Path $source $relative)))
 }
@@ -217,8 +236,7 @@ $hooks = [ordered]@{
 }
 Write-HajimiFile (Join-Path $folder 'hooks.json') ($utf8.GetBytes(($hooks | ConvertTo-Json -Depth 8)))
 Write-HajimiFile (Join-Path $folder 'plugin.json') ([IO.File]::ReadAllBytes((Join-Path $source 'plugin.json')))
-$validation = & $cli plugin validate --strict --json $folder
-if ($LASTEXITCODE -ne 0) { throw "安装副本校验失败 $validation" }
+Test-HajimiPlugin $folder
 
 if ($before -cne $after) {
     $current = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
@@ -238,6 +256,8 @@ if (-not $NoStart -and (Get-Process -Name Antigravity -ErrorAction SilentlyConti
         if ($live -and [Hajimi.Desktop]::Signal($data, 'Status')) { break }
         Start-Sleep -Milliseconds 180
     }
-    & (Join-Path $folder 'scripts\Hajimi.ps1') -Action Show
+    if ($live -or $cli -or $env:ANTIGRAVITY_LS_ADDRESS) {
+        & (Join-Path $folder 'scripts\Hajimi.ps1') -Action Show
+    }
 }
 Write-Output '下次启动 Antigravity 时，客户端会自动加载挂件。'

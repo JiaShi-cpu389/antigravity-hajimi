@@ -16,10 +16,13 @@
 
 ## 安装
 
-1. 使用 Windows 10 或 11 的 64 位桌面环境，安装支持 [Sidecars](https://antigravity.google/docs/sidecars/) 的 Antigravity 桌面客户端。
-2. 安装 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本。用和桌面端相同的账号登录，执行 `agy usage --json` 确认可读取额度。仅使用 Gemini API 密钥的会话不支持这条命令。
-3. 将整个仓库解压到本地，双击 `install.cmd`。安装程序调用 Windows 自带的 .NET Framework 4.8 编译器，在当前用户的[全局插件目录](https://antigravity.google/docs/plugins/)安装并启用挂件，无需管理员权限。
-4. 切到 Antigravity，哈基米默认待在窗口右下角。若当前客户端未重新加载插件，重新打开 Antigravity 即可。
+1. 在 Windows 10 或 11 的 64 位桌面环境安装支持 [Sidecars](https://antigravity.google/docs/sidecars/) 的 Antigravity 桌面客户端，登录后在「设置 → 模型配额与用量」确认能看到 Gemini 额度。
+2. 将整个仓库解压到本地，双击 `install.cmd`。安装程序调用 Windows 自带的 .NET Framework 4.8 编译器，在当前用户的[全局插件目录](https://antigravity.google/docs/plugins/)安装并启用挂件，无需管理员权限。
+3. 切到 Antigravity，哈基米默认待在窗口右下角。若客户端没有自动加载插件，请重新打开 Antigravity。
+
+**无需单独安装 CLI。** 默认优先读取桌面端的额度。若已安装 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本，安装程序还会利用它校验插件，并在桌面端无法提供额度时用它查询。请确保两端登录同一账号，以免显示另一个账号的额度。
+
+如希望安装和使用时都只用桌面端，请在仓库根目录运行 `.\install.cmd -DesktopOnly`。重新安装时会保留这个选择。以后用 `-AgyPath` 指定 CLI 可以重新启用备用查询。
 
 自定义 CLI 和数据目录时，可在仓库根目录运行下列命令。相对路径以安装包根目录为起点。以下示例把 `Tools` 和 `HajimiData` 放在与源码文件夹同一级的位置。
 
@@ -79,23 +82,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ## 额度和隐私
 
-- 挂件每次查询只调用一次官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)，只显示 Gemini 分组的额度。查询失败会显示提示。
-- 挂件常驻一个进程，查询时才启动 CLI，收到提醒事件时会短暂运行钩子。首次跟随窗口时预读一次，之后按需查询，闲置时不轮询。连续点击共用正在进行的查询。
-- 60 秒内可直接显示有效结果。刷新时，若上次读数距今不足 5 分钟且尚未到达重置时间，气泡会先显示该读数、查询时间和「更新中」。CLI 输出完整的新额度后立即预览，正常退出后才写入缓存。重置时间一到，旧读数就不再用于预览。
-- 为避免短暂弹出 Windows Terminal，挂件只给本次额度查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，跳过 CLI 的后台更新检查。正常使用 CLI 时仍按原有设置更新。查询进程在独立的 Windows 桌面中运行，系统限制创建桌面时退回隐藏窗口的启动方式。
-- 挂件只在进程内存里缓存额度。右键选择「清除额度缓存」会取消当前查询、清除上次结果和重试等待时间。下次点击重新查询。退出挂件也会清空缓存，个人设置、自定义内容和 CLI 登录状态不受影响。
-- 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。登录和额度请求由官方 CLI 处理。
+- **左键查看**时，挂件向正在运行的 Antigravity 本机服务读取 Gemini 额度摘要。无需打开设置面板。**右键刷新**会请桌面端主动更新，可能产生网络流量。挂件启动和闲置时都不查额度，连续点击会合并。
+- 桌面端读取已在 Windows 版 Antigravity 2.42.0 验证。客户端内部的 `RetrieveUserQuotaSummary` 接口可能随版本变化。若接口不可用、超时或未返回有效额度，已配置 CLI 的挂件会尝试一次官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。仅桌面端模式会直接提示读取失败。
+- 挂件常驻一个进程。读取桌面端额度时无需启动 CLI。启用备用查询时，CLI 的有效结果可复用 60 秒，并且只为本次查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
+- 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。右键「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新」。
+- 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
 - 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 只记录位置、形象、角色与气泡大小、音效和提醒开关。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
 
 ### 额度查询走哪条网络
 
-[Windows 版 Antigravity 2.39.0 及以上](https://antigravity.google/docs/troubleshooting/)使用系统代理。挂件优先让官方 CLI 按当前用户的 Windows 网络设置连接。挂件不绑定任何代理软件，不保存代理地址，也不修改系统或客户端设置。
+挂件使用 Antigravity 启动插件时提供的本机会话，仅向本机回环地址请求额度摘要，不接受重定向。会话凭据不会写入配置或日志，也不会传给备用 CLI。是否需要联网由桌面端决定，外网请求由桌面端的后台服务处理。挂件不绑定代理软件，不保存代理地址，也不修改系统网络设置。
 
-从终端或安装程序手动启动挂件时，查询不会继承终端的代理变量。由 Antigravity 自动启动时，只有在 Windows 未配置手动代理、自动配置脚本或自动检测时，才会向 CLI 传递客户端提供的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。查询失败时，挂件会提示错误，不会自行切换到其他线路重试。
-
-`agy.exe` 单独建立连接。若 VPN 或网络工具按应用分流，请把 `agy.exe` 和 Antigravity 的桌面端及后台服务放在同一条规则中。按域名分流或使用自动代理脚本时，实际出口取决于各自的请求和网络规则。
+备用 CLI 仅在需要时单独建立连接，优先使用 [Windows 系统网络设置](https://antigravity.google/docs/troubleshooting/)。若使用按应用分流的 VPN，可将 `agy.exe` 与 Antigravity 的后台服务放入同一规则，或选择仅桌面端模式。
 
 ## 修改与验证
 
@@ -108,7 +108,7 @@ agy plugin validate --strict .
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Smoke.ps1 -OutputDirectory ..\hajimi-tests
 ```
 
-诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Usage` 会发起一次真实查询。若同一数据目录正在查询，命令会提示稍后重试。
+诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Refresh` 会通知运行中的挂件刷新。`Usage` 在当前进程直接查询。普通终端通常没有桌面端提供的会话，只能使用已配置的备用 CLI。
 
 ```powershell
 Push-Location (Join-Path $HOME '.gemini\config\plugins\antigravity-hajimi')

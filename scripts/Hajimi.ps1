@@ -18,6 +18,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 . (Join-Path $PSScriptRoot 'Runtime.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 $localFile = Join-Path $root 'local.json'
+$config = $null
 $fromInstall = (Test-Path -LiteralPath $localFile) -and -not $AgyPath -and -not $DataDir
 if (Test-Path -LiteralPath $localFile) {
     $config = Get-Content -LiteralPath $localFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -25,7 +26,11 @@ if (Test-Path -LiteralPath $localFile) {
     if (-not $DataDir) { $DataDir = $config.dataDir }
 }
 $data = Get-HajimiDataDirectory (Resolve-HajimiPath $root $DataDir)
-$cli = Resolve-HajimiCli (Resolve-HajimiPath $root $AgyPath)
+$cli = if ($config.desktopOnly -or ($config -and -not $AgyPath)) {
+    ''
+} else {
+    Resolve-HajimiCli (Resolve-HajimiPath $root $AgyPath)
+}
 $buildDir = if (Test-Path -LiteralPath $localFile) { $root } else { $data }
 $exe = New-HajimiBinary -Source $root -Data $buildDir
 if ($Action -eq 'Build') { return $exe }

@@ -46,6 +46,7 @@ namespace Hajimi
     {
         private CancellationTokenSource pending;
         private Quota preview;
+        private bool lastRefresh;
         internal Quota Value { get; private set; }
         internal long RetryAt { get; private set; }
         internal bool InFlight { get { return pending != null; } }
@@ -73,12 +74,20 @@ namespace Hajimi
             return result;
         }
 
-        internal bool Finish(CancellationTokenSource request, Quota result, long now)
+        internal bool Reuse(bool refresh, long elapsed, DateTimeOffset now)
+        {
+            if (Value == null || elapsed >= RetryAt) return false;
+            if (Value.Error != null) return true;
+            return (!refresh || lastRefresh) && !Value.Expired(now);
+        }
+
+        internal bool Finish(CancellationTokenSource request, Quota result, long now, bool refresh = false)
         {
             if (pending == null || pending != request) return false;
             pending = null;
             preview = null;
             Value = result;
+            lastRefresh = refresh;
             RetryAt = now + (result.Error == null ? 1500 : 5000);
             return true;
         }
@@ -89,6 +98,7 @@ namespace Hajimi
             pending = null;
             preview = null;
             Value = null;
+            lastRefresh = false;
             RetryAt = 0;
             if (old != null) old.Cancel();
         }
@@ -99,6 +109,7 @@ namespace Hajimi
         public readonly List<Limit> Limits = new List<Limit>();
         public string Error;
         public DateTimeOffset Observed = DateTimeOffset.UtcNow;
+        internal bool FromDesktop { get; private set; }
 
         public bool Expired(DateTimeOffset now)
         {
@@ -125,12 +136,13 @@ namespace Hajimi
             return new Quota { Error = error };
         }
 
-        // Use only the quota command's structured response. No credential files,
-        // conversation histories or private endpoints are needed.
+        // Both sources describe the same model groups. The App wraps them in
+        // response.groups, while the CLI uses command.data.groups.
         private class UsageResponse
         {
             public string status { get; set; }
             public Command command { get; set; }
+            public GroupList response { get; set; }
         }
 
         private class Command
@@ -147,17 +159,23 @@ namespace Hajimi
         private class Group
         {
             public string name { get; set; }
+            public string displayName { get; set; }
             public Bucket[] buckets { get; set; }
         }
 
         private class Bucket
         {
             public string id { get; set; }
+            public string bucketId { get; set; }
             public string window { get; set; }
             public bool disabled { get; set; }
             public object remaining_fraction { get; set; }
             public object remaining_count { get; set; }
             public string reset_time { get; set; }
+            public object remainingFraction { get; set; }
+            public object remainingCount { get; set; }
+            public object remainingAmount { get; set; }
+            public string resetTime { get; set; }
         }
 
         private static double? Number(object value)
@@ -167,10 +185,10 @@ namespace Hajimi
             return null;
         }
 
-        private static Limit ReadLimit(Bucket bucket)
+        private static Limit ReadLimit(Bucket bucket, string id, bool desktop)
         {
-            if (bucket == null || bucket.disabled) return null;
-            string id = (bucket.id ?? "").ToLowerInvariant();
+            if (bucket.disabled) return null;
+            id = id.ToLowerInvariant();
             string window = (bucket.window ?? "").ToLowerInvariant();
             string label;
             if (id == "gemini-5h" || window == "5h" || window == "five_hour" || window == "five_hours")
@@ -182,15 +200,19 @@ namespace Hajimi
             else return null;
 
             var limit = new Limit { Name = label };
-            double? fraction = Number(bucket.remaining_fraction);
-            double? count = Number(bucket.remaining_count);
+            double? fraction = Number(desktop ? bucket.remainingFraction : bucket.remaining_fraction);
+            object amount = desktop ? (bucket.remainingCount ?? bucket.remainingAmount) : bucket.remaining_count;
+            double? count = Number(amount);
+            long count64;
+            if (desktop && amount is string && long.TryParse((string)amount, NumberStyles.None,
+                CultureInfo.InvariantCulture, out count64)) count = count64;
             if (fraction >= 0 && fraction <= 1) limit.Fraction = fraction;
             else if (count >= 0 && count <= 9007199254740991 && count == Math.Truncate(count.Value))
                 limit.Count = (long)count.Value;
             else return null;
 
             DateTimeOffset reset;
-            if (DateTimeOffset.TryParse(bucket.reset_time, CultureInfo.InvariantCulture,
+            if (DateTimeOffset.TryParse(desktop ? bucket.resetTime : bucket.reset_time, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal, out reset) && reset.Year >= 2000)
                 limit.Reset = reset;
             return limit;
@@ -198,27 +220,41 @@ namespace Hajimi
 
         public static Quota Parse(string json)
         {
+            return ParseResponse(json, false);
+        }
+
+        internal static Quota ParseDesktop(string json)
+        {
+            return ParseResponse(json, true);
+        }
+
+        private static Quota ParseResponse(string json, bool desktop)
+        {
             const string invalid = "暂时无法读取额度";
             UsageResponse response;
             try { response = new JavaScriptSerializer().Deserialize<UsageResponse>(json); }
             catch (ArgumentException) { return Failed(invalid); }
             catch (InvalidOperationException) { return Failed(invalid); }
             catch (FormatException) { return Failed(invalid); }
-            if (response == null || response.status != "SUCCESS" || response.command == null ||
-                response.command.name != "usage" || response.command.data == null ||
-                response.command.data.groups == null) return Failed(invalid);
+            if (response == null) return Failed(invalid);
+            if (!desktop && (response.status != "SUCCESS" || response.command == null ||
+                response.command.name != "usage")) return Failed(invalid);
+            GroupList data = desktop ? response.response : response.command.data;
+            if (data == null || data.groups == null) return Failed(invalid);
 
-            var output = new Quota();
-            foreach (Group group in response.command.data.groups)
+            var output = new Quota { FromDesktop = desktop };
+            foreach (Group group in data.groups)
             {
                 if (group == null || group.buckets == null) continue;
-                bool geminiGroup = string.Equals(group.name, "Gemini Models", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(group.name, "Gemini", StringComparison.OrdinalIgnoreCase);
+                string name = desktop ? group.displayName : group.name;
+                bool geminiGroup = string.Equals(name, "Gemini Models", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "Gemini", StringComparison.OrdinalIgnoreCase);
                 foreach (Bucket bucket in group.buckets)
                 {
                     if (bucket == null) continue;
-                    if (!geminiGroup && !(bucket.id ?? "").StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)) continue;
-                    Limit next = ReadLimit(bucket);
+                    string id = (desktop ? bucket.bucketId : bucket.id) ?? "";
+                    if (!geminiGroup && !id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)) continue;
+                    Limit next = ReadLimit(bucket, id, desktop);
                     if (next == null || output.Limits.Exists(row => row.Name == next.Name)) continue;
                     if (next.Name == "5 小时") output.Limits.Insert(0, next);
                     else output.Limits.Add(next);
@@ -229,7 +265,7 @@ namespace Hajimi
 
         public static Quota Query(string executable, string directory, CancellationToken cancellation)
         {
-            return Query(executable, directory, cancellation, null);
+            return Query(executable, directory, cancellation, null, false);
         }
 
         // The CLI can print a complete success response well before it exits.
@@ -259,10 +295,9 @@ namespace Hajimi
             return parsed ?? Parse(json.ToString());
         }
 
-        internal static Quota Query(string executable, string directory, CancellationToken cancellation, Action<Quota> preview)
+        internal static Quota Query(string executable, string directory, CancellationToken cancellation,
+            Action<Quota> preview, bool refresh, Quota previous = null)
         {
-            if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable))
-                return Failed("请安装 Antigravity CLI");
             if (cancellation.IsCancellationRequested) return Failed("已取消查询");
             try
             {
@@ -276,11 +311,21 @@ namespace Hajimi
                     try
                     {
                         if (cancellation.IsCancellationRequested) return Failed("已取消查询");
+                        var local = DesktopQuota.TryRead(refresh, cancellation);
+                        if (cancellation.IsCancellationRequested) return Failed("已取消查询");
+                        if (local != null) return local;
+                        // Always give the App a chance to recover, even during
+                        // the minute in which we can reuse a previous CLI read.
+                        if (!refresh && previous != null && !previous.FromDesktop &&
+                            previous.Error == null && !previous.Expired(DateTimeOffset.UtcNow)) return previous;
+                        if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable))
+                            return Failed("暂时读不到额度\n请重开反重力后重试");
                         return RunQuery(executable, directory, cancellation, preview);
                     }
                     finally { gate.ReleaseMutex(); }
                 }
             }
+            catch (OperationCanceledException) { return Failed("已取消查询"); }
             catch (Exception) { return Failed("暂时无法读取额度"); }
         }
 

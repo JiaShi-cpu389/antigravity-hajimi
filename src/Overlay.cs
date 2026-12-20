@@ -271,7 +271,6 @@ namespace Hajimi
             if (!started)
             {
                 started = true;
-                Request(false, false);
                 string sound = personal.SoundPath(prefs.CustomSound);
                 if (sound == null && prefs.CustomSound != null)
                 {
@@ -387,20 +386,14 @@ namespace Hajimi
             dismissAt = updating ? 0 : clock.ElapsedMilliseconds + 6000;
         }
 
-        // One preload per desktop session, then demand-driven checks. Rapid
-        // clicks share the pending read. No timer calls the CLI every minute.
+        // Read only on demand. A normal click can reuse the App's quota. A
+        // manual refresh or a passed reset boundary asks the App to update it.
         private async void Request(bool force, bool display)
         {
             if (quota.InFlight) { if (display) PendingCard(); return; }
             var cached = quota.Value;
             var now = DateTimeOffset.UtcNow;
-            if (cached != null && clock.ElapsedMilliseconds < quota.RetryAt &&
-                (cached.Error != null || !cached.Expired(now)))
-            {
-                if (display) Card(cached);
-                return;
-            }
-            if (!force && cached != null && cached.Error == null && !cached.Expired(now))
+            if (quota.Reuse(force, clock.ElapsedMilliseconds, now))
             {
                 if (display) Card(cached);
                 return;
@@ -408,11 +401,13 @@ namespace Hajimi
             using (var request = quota.Start())
             {
                 if (display || showingQuota) PendingCard();
+                bool refresh = force || (cached != null && cached.ResetPassed(now));
                 var result = await Task.Run(() => Quota.Query(cli, directory, request.Token, value =>
                     Dispatcher.BeginInvoke(new Action(() => {
                         if (quota.Preview(request, value) && showingQuota && IsVisible) PendingCard();
-                    }))));
-                if (quota.Finish(request, result, clock.ElapsedMilliseconds) && showingQuota && IsVisible) Card(result);
+                    })), refresh, cached));
+                if (quota.Finish(request, result, clock.ElapsedMilliseconds, refresh) && showingQuota && IsVisible)
+                    Card(result);
             }
         }
     }
