@@ -31,6 +31,9 @@ namespace Hajimi
                 + group + "\",\"buckets\":[" + bucket + "]}]}}}";
         }
 
+        private const string LoginFailure =
+            "{\"status\":\"FAILURE\",\"command\":{\"name\":\"usage\"},\"error\":{\"message\":\"not authenticated\"}}";
+
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")]
@@ -83,9 +86,20 @@ namespace Hajimi
             if (ProxyNames.Any(key => Environment.GetEnvironmentVariable(key) != null)) return 6;
             if (Environment.GetEnvironmentVariable(AppAddress) != null ||
                 Environment.GetEnvironmentVariable(AppSession) != null) return 7;
-            Console.Error.WriteLine("probe diagnostics");
+            string scenario = new DirectoryInfo(Environment.CurrentDirectory).Name;
+            if (scenario == "probe-login-0" || scenario == "probe-login-1")
+            {
+                Console.Write(LoginFailure);
+                return scenario == "probe-login-0" ? 0 : 1;
+            }
+            if (scenario == "probe-expired")
+            {
+                Console.Write(Response("{\"window\":\"weekly\",\"remaining_count\":1,\"reset_time\":\"2001-01-01T00:00:00Z\"}"));
+                return 0;
+            }
+            Console.Error.WriteLine("probe diagnostics: sign in");
             Console.Write(Response("{\"window\":\"weekly\",\"remaining_count\":" + (isolated ? 1 : 0) + "}"));
-            return 0;
+            return scenario == "probe-nonzero" ? 1 : 0;
         }
 
         private static void Parser(string data)
@@ -195,7 +209,7 @@ namespace Hajimi
         // Accept a single local request using a synthetic session and no App.
         // Do not log the request or contact any real quota service in tests.
         private static Quota LocalReply(string data, string cli, string reply, bool refresh,
-            bool redirect = false, Quota previous = null)
+            bool redirect = false, Quota previous = null, Action<Quota> preview = null)
         {
             var server = new TcpListener(IPAddress.Loopback, 0);
             server.Start();
@@ -237,7 +251,7 @@ namespace Hajimi
                             read == length && new string(body) == (refresh ? "{\"forceRefresh\":true}" : "{\"forceRefresh\":false}");
                     }
                 });
-                var quota = Quota.Query(cli, data, CancellationToken.None, null, refresh, previous);
+                var quota = Quota.Query(cli, data, CancellationToken.None, preview, refresh, previous);
                 Check(responder.Wait(3500) && responder.Result, "One correctly scoped request with the expected refresh flag");
                 Check(!server.Pending(), "No redirects or automatic network retries");
                 return quota;
@@ -291,6 +305,26 @@ namespace Hajimi
                 Check(LocalReply(data, "", "{}", true, previous: fallback).Error != null, "Force ignores old fallback");
                 fallback.Observed = DateTimeOffset.UtcNow.AddMinutes(-2);
                 Check(LocalReply(data, "", "{}", false, previous: fallback).Error != null, "Expired fallback is not a fresh reply");
+
+                string cli = typeof(Smoke).Assembly.Location;
+                string stale = AppResult(week.Replace("2099-", "2001-"));
+                var valid = LocalReply(data, cli, stale, false);
+                Check(!valid.FromDesktop && valid.Error == null, "Expired desktop falls back to fresh CLI quota");
+                int previews = 0;
+                foreach (string scenario in new[] { "probe-expired", "probe-login-0", "probe-login-1" })
+                {
+                    string dir = Directory.CreateDirectory(Path.Combine(data, scenario)).FullName;
+                    var result = LocalReply(dir, cli, stale, true, previous: valid, preview: q => previews++);
+                    Check(result.Limits.Count == 0 && previews == 0 &&
+                        result.Error == (scenario == "probe-expired" ? "额度已重置，请稍后重试" : "请先运行 agy login"),
+                        "Force ignores old fallback and rejects unusable CLI output: " + scenario);
+                }
+                string failed = Directory.CreateDirectory(Path.Combine(data, "probe-nonzero")).FullName;
+                var nonzero = LocalReply(failed, cli, stale, false);
+                Check(nonzero.Error == "请先运行 agy login" && nonzero.Limits.Count == 0,
+                    "Successful JSON cannot override a nonzero exit with stderr");
+                Check(LocalReply(failed, cli, AppResult(week), false, previous: valid).FromDesktop,
+                    "Desktop recovery outranks stale CLI and recent fallback");
             }
             finally { Environment.SetEnvironmentVariable("XDG_CACHE_HOME", previous); }
         }
@@ -366,6 +400,80 @@ namespace Hajimi
                 Check(!cache.Preview(pending, next) && cache.WhileReading(now) == null && cache.Value == null,
                     "Late output cannot undo clear");
             }
+        }
+
+        private static void QuotaErrors()
+        {
+            const string login = "请先运行 agy login";
+            const string upgrade = "请升级 Antigravity CLI";
+            string unknown = LoginFailure.Replace("not authenticated", "private-detail");
+            var now = DateTimeOffset.UtcNow;
+            int previews = 0;
+            var auth = Quota.ReadUsage(new ChunkReader(LoginFailure, "\r\n"), q => previews++).Result;
+            var unsupported = Quota.ReadUsage(new ChunkReader(LoginFailure.Replace("not authenticated", "unknown command")),
+                q => previews++).Result;
+            Check(previews == 0, "Structured failures cannot be previewed");
+            foreach (int code in new[] { 0, 1 })
+            {
+                Check(Quota.ResolveCli(code, auth, "", now).Error == login, "Login failure only in stdout");
+                Check(Quota.ResolveCli(code, unsupported, "", now).Error == upgrade, "Unknown command only in stdout");
+                foreach (string bad in new[] { unknown, "login {", LoginFailure + " login",
+                    unknown.Replace("usage", "login"), unknown.Replace("private-detail", "private-detail\",\"note\":\"login"),
+                    LoginFailure.Replace("message", "note"), LoginFailure.Replace("usage", "other"),
+                    LoginFailure.Replace("FAILURE", "UNKNOWN"), LoginFailure.Replace("FAILURE", "SUCCESS") })
+                {
+                    var failure = Quota.ResolveCli(code, Quota.Parse(bad), "private-detail", now);
+                    Check(failure.Limits.Count == 0 && failure.Error ==
+                        (code == 0 ? "暂时无法读取额度" : "查询失败，请稍后重试"),
+                        "Malformed or unrelated diagnostics stay generic and private");
+                }
+            }
+            var valid = Quota.Parse(Response("{\"window\":\"weekly\",\"remaining_count\":2}"));
+            Check(Quota.ResolveCli(0, valid, "login", now) == valid, "Ignore stderr on valid success");
+            Check(Quota.ResolveCli(1, valid, "", now).Limits.Count == 0, "Reject success with nonzero exit");
+            foreach (string diagnostic in new[] { "sign in", "LOGIN", "not authenticated" })
+                Check(Quota.ResolveCli(1, valid, diagnostic, now).Error == login, "Only stderr identifies login");
+            Check(Quota.ResolveCli(1, valid, "unknown command", now).Error == upgrade, "Only stderr identifies old CLI");
+            Check(Quota.ResolveCli(1, auth, "unknown command", now).Error == upgrade, "Recognized stderr takes priority");
+            Check(Quota.ResolveCli(1, auth, "private-detail", now).Error == login, "Structured error after unknown stderr");
+            Check(Quota.ResolveCli(0, auth, "unknown command", now).Error == login, "Explicit stdout failure on zero exit");
+        }
+
+        private static void QuotaResetBoundary()
+        {
+            var now = new DateTimeOffset(2032, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            const string week = "{\"window\":\"weekly\",\"remaining_fraction\":0.5";
+            const string five = "{\"window\":\"5h\",\"remaining_fraction\":1}";
+            foreach (string reset in new[] { "2031-12-31T23:59:59Z", "2032-01-01T00:00:00Z", "2032-01-01T00:00:01Z", null })
+            {
+                bool expired = reset == "2031-12-31T23:59:59Z" || reset == "2032-01-01T00:00:00Z";
+                string single = week + (reset == null ? "" : ",\"reset_time\":\"" + reset + "\"") + "}";
+                foreach (string buckets in new[] { single, five + "," + single })
+                {
+                    var app = Quota.ParseDesktop(AppResult(buckets.Replace("reset_time", "resetTime")
+                        .Replace("remaining_fraction", "remainingFraction")));
+                    Check(app.Error == null && app.ResetPassed(now) == expired, "Desktop reset boundary");
+                    int previews = 0;
+                    var read = Quota.ReadUsage(new ChunkReader(Response(buckets)), q => previews++, () => now).Result;
+                    var result = Quota.ResolveCli(0, read, "", now);
+                    Check(read.ResetPassed(now) == expired && previews == (expired ? 0 : 1), "Preview reset boundary");
+                    Check(expired ? result.Error != null && result.Limits.Count == 0 : result.Error == null && result == read,
+                        "A single expired window invalidates the whole CLI response");
+                }
+            }
+            string json = Response(week + ",\"reset_time\":\"2032-01-01T00:00:01Z\"}");
+            int early = 0;
+            var pending = Quota.ReadUsage(new ChunkReader(json.Substring(0, 9), json.Substring(9), "\n"),
+                q => early++, () => now).Result;
+            var final = Quota.ResolveCli(0, pending, "", now.AddSeconds(1));
+            var cache = new QuotaCache();
+            using (var request = cache.Start()) cache.Finish(request, final, 100);
+            Check(early == 1 && cache.Value.Error != null && cache.Value.Limits.Count == 0 &&
+                !cache.Reuse(false, 5100, now.AddSeconds(6)), "A reset after preview commits only a retryable error");
+            pending.Limits[0].Reset = DateTimeOffset.UtcNow.AddSeconds(-1);
+            using (var request = cache.Start()) cache.Finish(request, pending, 200);
+            Check(cache.Value.Error == "额度已重置，请稍后重试" && cache.Value.Limits.Count == 0 &&
+                cache.RetryAt == 5200, "Drop a result which expired while waiting for the UI thread");
         }
 
         private static void HostIdentity()
@@ -839,6 +947,8 @@ namespace Hajimi
                 DesktopRequests(output);
                 CancelDesktopRead(output);
                 QuotaPreview();
+                QuotaErrors();
+                QuotaResetBoundary();
                 HostIdentity();
                 Notifications(output);
                 ClearCache();

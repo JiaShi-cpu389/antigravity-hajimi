@@ -158,38 +158,6 @@ function Get-HajimiConfig([string] $Original) {
     return $json.Serialize($cfg)
 }
 
-if ($UpgradeFrom) {
-    # Never use an outstanding update prompt to recreate a removed plugin
-    # or downgrade an installation that has since changed.
-    $existing = Get-Content -LiteralPath (Join-Path $folder 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $incoming = Get-Content -LiteralPath (Join-Path $source 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (-not [IO.File]::Exists($localFile) -or $existing.version -cne $UpgradeFrom -or
-        [version]$incoming.version -le [version]$UpgradeFrom) { throw '已安装的版本发生变化，请重新打开反重力。' }
-}
-if ([IO.Directory]::Exists($folder)) {
-    $present = Get-Item -LiteralPath $folder -Force
-    if ($present.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "目标目录是链接，未覆盖 $folder" }
-    $manifest = Join-Path $folder 'plugin.json'
-    if (-not [IO.File]::Exists($manifest) -or (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).name -ne $name) {
-        throw "目标文件夹已有其他内容，未覆盖 $folder"
-    }
-    if ([IO.File]::Exists($localFile)) {
-        $previous = Get-Content -LiteralPath $localFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (-not $UpgradeFrom -and -not $AgyPath -and -not $DesktopOnly) {
-            if ($previous.desktopOnly) { $DesktopOnly = $true }
-            elseif ($previous.cliPath) {
-                $oldTool = Resolve-HajimiPath $folder $previous.cliPath
-                if ([IO.File]::Exists($oldTool)) { $AgyPath = $oldTool }
-            }
-        }
-        if (-not $DataDir) { $DataDir = Resolve-HajimiPath $folder $previous.dataDir }
-    }
-}
-if ($source -eq $folder) { throw '请从解压后的独立源码目录运行安装程序。' }
-$cli = if ($DesktopOnly -or $UpgradeFrom) { '' } else { Resolve-HajimiCli $AgyPath }
-$data = Get-HajimiDataDirectory $DataDir
-$before = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
-$after = if ($UpgradeFrom) { $before } else { Get-HajimiConfig $before }
 function Test-HajimiPlugin([string] $Root) {
     $meta = Get-Content -LiteralPath (Join-Path $Root 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $launch = Get-Content -LiteralPath (Join-Path $Root 'sidecars\hajimi\sidecar.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -199,70 +167,222 @@ function Test-HajimiPlugin([string] $Root) {
         if ($LASTEXITCODE -ne 0) { throw "插件校验失败 $validation" }
     }
 }
-Test-HajimiPlugin $source
-
-# Only the runtime files are installed. Local paths stay out of the source tree.
-$files = @('LICENSE','NOTICE','skills\hajimi\SKILL.md','scripts\Hajimi.ps1','scripts\Runtime.ps1',
-    'assets\hajimi.png','assets\gemini.png','assets\quotes.json','assets\ToneDown.wav','assets\ToneUp.wav',
-    'assets\DuckDown.wav','assets\DuckUp.wav','src\app.manifest')
-$files += Get-ChildItem -LiteralPath (Join-Path $source 'src') -File -Filter '*.cs' | ForEach-Object { "src\$($_.Name)" }
-foreach ($relative in ($files + @('sidecars\hajimi\sidecar.json'))) {
-    $file = Join-Path $source $relative
-    if (-not [IO.File]::Exists($file)) { throw "缺少 $relative" }
-    $part = [IO.Path]::GetDirectoryName((Join-Path $folder $relative))
-    while ($part -ne $folder) {
-        if ([IO.Directory]::Exists($part) -and ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "安装子目录是链接，未覆盖 $part"
+# Check the entire installed path again when rolling back. Neither a replaced
+# parent nor a link inserted after the initial validation is a safe destination.
+function Assert-HajimiTarget([string] $Path) {
+    $part = [IO.Path]::GetFullPath($Path)
+    if (-not $part.StartsWith($folder + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw '安装文件不在指定的插件目录内。'
+    }
+    while ($part -and $part -ne $ConfigDir.TrimEnd('\')) {
+        if (([IO.Directory]::Exists($part) -or [IO.File]::Exists($part)) -and
+            ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "安装路径是链接，未覆盖 $part"
         }
         $part = [IO.Path]::GetDirectoryName($part)
     }
 }
-if ([IO.Directory]::Exists((Join-Path $folder 'bin')) -and
-    ([IO.File]::GetAttributes((Join-Path $folder 'bin')) -band [IO.FileAttributes]::ReparsePoint)) {
-    throw '安装目录 bin 是链接，未覆盖。'
-}
-$binary = New-HajimiBinary -Source $source -Data $folder
-if ($UpgradeFrom -and [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -ne ($incoming.version + '.0')) {
-    throw '安装包和程序版本不一致。'
-}
-[IO.Directory]::CreateDirectory($data) | Out-Null
-if (-not $UpgradeFrom) {
-    $paths = [ordered]@{
-        cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
-        dataDir = Get-HajimiRelativePath $data 'data'
-    }
-    if ($DesktopOnly) { $paths['desktopOnly'] = $true }
-    $local = $paths | ConvertTo-Json
-}
-foreach ($relative in $files) {
-    Write-HajimiFile (Join-Path $folder $relative) ([IO.File]::ReadAllBytes((Join-Path $source $relative)))
-}
-if (-not $UpgradeFrom) { Write-HajimiFile $localFile ($utf8.GetBytes($local)) }
-$sidecar = 'sidecars\hajimi\sidecar.json'
-$entry = Get-Content -LiteralPath (Join-Path $source $sidecar) -Raw -Encoding UTF8 | ConvertFrom-Json
-$entry.command = '../../bin/' + [IO.Path]::GetFileName($binary)
-$entry.args = @()
-# Native plugin hooks run in the plugin root. Use the installed GUI binary
-# directly so the notification needs neither a script host nor a console.
-$notify = [ordered]@{ type = 'command'; command = ('.\bin\' + [IO.Path]::GetFileName($binary) + ' --hook'); timeout = 3 }
-$hooks = [ordered]@{
-    'hajimi-reminders' = [ordered]@{
-        PreToolUse = @(@{ matcher = '^ask_question$'; hooks = @($notify) })
-        Stop = @($notify)
-    }
-}
-Write-HajimiFile (Join-Path $folder 'hooks.json') ($utf8.GetBytes(($hooks | ConvertTo-Json -Depth 8)))
-Write-HajimiFile (Join-Path $folder 'plugin.json') ([IO.File]::ReadAllBytes((Join-Path $source 'plugin.json')))
-# Switch the App to the new binary only once the other files are ready.
-Write-HajimiFile (Join-Path $folder $sidecar) ($utf8.GetBytes(($entry | ConvertTo-Json -Depth 8)))
-Test-HajimiPlugin $folder
 
-if ($before -cne $after) {
-    $current = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
-    if ($current -cne $before) { throw 'Antigravity 设置刚刚发生变动，请再运行一次安装程序。' }
-    Write-HajimiFile $settings ($utf8.GetBytes($after))
+function Assert-HajimiInstalled {
+    $meta = $json.DeserializeObject([IO.File]::ReadAllText((Join-Path $folder 'plugin.json')))
+    $launch = $json.DeserializeObject([IO.File]::ReadAllText((Join-Path $folder $sidecar)))
+    $events = $json.DeserializeObject([IO.File]::ReadAllText((Join-Path $folder 'hooks.json')))['hajimi-reminders']
+    $exe = [IO.Path]::GetFileName($binary)
+    $command = '.\bin\' + $exe + ' --hook'
+    Assert-HajimiTarget $binary
+    if ($meta['name'] -cne $name -or $meta['version'] -cne $incoming.version -or
+        $launch['command'] -cne ('../../bin/' + $exe) -or
+        $launch['args'] -isnot [array] -or $launch['args'].Length -ne 0 -or
+        $events['PreToolUse'].Length -ne 1 -or $events['PreToolUse'][0]['hooks'].Length -ne 1 -or
+        $events['PreToolUse'][0]['hooks'][0]['command'] -cne $command -or
+        $events['Stop'].Length -ne 1 -or $events['Stop'][0]['command'] -cne $command -or
+        -not [IO.File]::Exists($binary) -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -cne ($incoming.version + '.0')) {
+        throw '安装后的清单、启动入口、提醒命令或程序版本不一致。'
+    }
 }
-Remove-HajimiLegacySound
+
+function Get-HajimiCurrentBytes([string] $Path) {
+    Assert-HajimiTarget $Path
+    if ([IO.Directory]::Exists($Path)) { throw "安装文件位置被目录占用 $Path" }
+    if ([IO.File]::Exists($Path)) { return ,([IO.File]::ReadAllBytes($Path)) }
+    return $null
+}
+
+function Install-HajimiFiles($Plan) {
+    $equal = [Collections.StructuralComparisons]::StructuralEqualityComparer
+    $changes = [Collections.Generic.List[object]]::new()
+    foreach ($relative in $Plan.Keys) {
+        $path = Join-Path $folder $relative
+        $old = Get-HajimiCurrentBytes $path
+        if (-not $equal.Equals($old, $Plan[$relative])) {
+            $changes.Add([pscustomobject]@{ Path=$path; Before=$old; After=$Plan[$relative] })
+        }
+    }
+
+    # The snapshot is complete before the first replacement. A write that
+    # throws after replacing its file must participate in rollback too.
+    $attempted = 0
+    try {
+        foreach ($change in $changes) {
+            if (-not $equal.Equals((Get-HajimiCurrentBytes $change.Path), $change.Before) -or
+                -not [IO.File]::Exists($localFile)) { throw "安装期间文件发生变化 $($change.Path)" }
+            $attempted++
+            Write-HajimiFile $change.Path $change.After
+        }
+        foreach ($relative in $Plan.Keys) {
+            if (-not $equal.Equals((Get-HajimiCurrentBytes (Join-Path $folder $relative)), $Plan[$relative])) {
+                throw "安装文件校验失败 $relative"
+            }
+        }
+        Test-HajimiPlugin $folder
+        Assert-HajimiInstalled
+    } catch {
+        $cause = $_
+        $problems = [Collections.Generic.List[string]]::new()
+        for ($i = $attempted - 1; $i -ge 0; $i--) {
+            $change = $changes[$i]
+            try {
+                $current = Get-HajimiCurrentBytes $change.Path
+                if ($equal.Equals($current, $change.Before)) { continue }
+                if (-not $equal.Equals($current, $change.After)) { throw '文件已被外部更改或移除，保留现状。' }
+                if ($null -eq $change.Before) {
+                    [IO.File]::Delete($change.Path)
+                } else {
+                    Write-HajimiFile $change.Path $change.Before
+                }
+            } catch { $problems.Add("$($change.Path) $($_.Exception.Message)") }
+        }
+        foreach ($change in $changes) {
+            try {
+                if (-not $equal.Equals((Get-HajimiCurrentBytes $change.Path), $change.Before)) {
+                    throw '未能恢复原文件。'
+                }
+            } catch { $problems.Add("$($change.Path) $($_.Exception.Message)") }
+        }
+        if ($problems.Count) {
+            throw [InvalidOperationException]::new(
+                ($cause.Exception.Message + [Environment]::NewLine + '升级回滚未完成，请从独立安装包修复。' +
+                    [Environment]::NewLine + ($problems -join [Environment]::NewLine)), $cause.Exception)
+        }
+        throw
+    }
+}
+
+# Use the same target lock for normal installs, independent repairs and
+# upgrades. An abandoned mutex is acquired by the next installer.
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $identity = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($folder.ToUpperInvariant()))).Replace('-', '')
+} finally { $sha.Dispose() }
+$mutex = [Threading.Mutex]::new($false, 'Global\HajimiInstall-' + $identity)
+$locked = $false
+try {
+    try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw '另一个安装程序正在更新该挂件，请稍后重试。' }
+    if ($source -eq $folder) { throw '请从解压后的独立源码目录运行安装程序。' }
+    $manifest = Join-Path $folder 'plugin.json'
+    Assert-HajimiTarget $manifest
+    Assert-HajimiTarget $localFile
+    $incoming = $json.DeserializeObject([IO.File]::ReadAllText((Join-Path $source 'plugin.json')))
+    if ($incoming -isnot [Collections.IDictionary] -or $incoming.name -isnot [string] -or
+        $incoming.name -cne $name -or $incoming.version -isnot [string] -or
+        $incoming.version -notmatch '^\d+\.\d+\.\d+$') { throw '安装包名称或版本不正确。' }
+    if ([IO.Directory]::Exists($folder)) {
+        if (-not [IO.File]::Exists($manifest)) { throw "目标文件夹已有其他内容，未覆盖 $folder" }
+        $existing = $json.DeserializeObject([IO.File]::ReadAllText($manifest))
+        if ($existing -isnot [Collections.IDictionary] -or $existing.name -isnot [string] -or
+            $existing.name -cne $name) { throw "目标文件夹已有其他内容，未覆盖 $folder" }
+    }
+    if ($UpgradeFrom) {
+        if (-not [IO.File]::Exists($localFile) -or $existing.version -isnot [string] -or $existing.version -cne $UpgradeFrom -or
+            [version]$incoming.version -le [version]$UpgradeFrom) { throw '已安装的版本发生变化，请重新打开反重力。' }
+        if ($json.DeserializeObject([IO.File]::ReadAllText($localFile)) -isnot [Collections.IDictionary]) {
+            throw '本地配置格式异常，升级中止。'
+        }
+    } elseif ([IO.File]::Exists($localFile)) {
+        $previous = Get-Content -LiteralPath $localFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $AgyPath -and -not $DesktopOnly) {
+            if ($previous.desktopOnly) { $DesktopOnly = $true }
+            elseif ($previous.cliPath) {
+                $oldTool = Resolve-HajimiPath $folder $previous.cliPath
+                if ([IO.File]::Exists($oldTool)) { $AgyPath = $oldTool }
+            }
+        }
+        if (-not $DataDir) { $DataDir = Resolve-HajimiPath $folder $previous.dataDir }
+    }
+    $cli = if ($DesktopOnly -or $UpgradeFrom) { '' } else { Resolve-HajimiCli $AgyPath }
+    if (-not $UpgradeFrom) {
+        $data = Get-HajimiDataDirectory $DataDir
+        $before = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
+        $after = Get-HajimiConfig $before
+    }
+    Test-HajimiPlugin $source
+
+    # Only the runtime files are installed. Local paths stay out of the source tree.
+    $files = @('LICENSE','NOTICE','skills\hajimi\SKILL.md','scripts\Hajimi.ps1','scripts\Runtime.ps1',
+        'assets\hajimi.png','assets\gemini.png','assets\quotes.json','assets\ToneDown.wav','assets\ToneUp.wav',
+        'assets\DuckDown.wav','assets\DuckUp.wav','src\app.manifest')
+    $files += Get-ChildItem -LiteralPath (Join-Path $source 'src') -File -Filter '*.cs' | ForEach-Object { "src\$($_.Name)" }
+    $sidecar = 'sidecars\hajimi\sidecar.json'
+    foreach ($relative in ($files + @($sidecar,'hooks.json','plugin.json'))) {
+        if ($relative -ne 'hooks.json' -and -not [IO.File]::Exists((Join-Path $source $relative))) { throw "缺少 $relative" }
+        Assert-HajimiTarget (Join-Path $folder $relative)
+    }
+    Assert-HajimiTarget (Join-Path $folder 'bin')
+    $binary = New-HajimiBinary -Source $source -Data $folder
+    Assert-HajimiTarget $binary
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -cne ($incoming.version + '.0') -or
+        [Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString() -cne ($incoming.version + '.0')) {
+        throw '安装包和程序版本不一致。'
+    }
+
+    $plan = [ordered]@{}
+    foreach ($relative in $files) {
+        $plan[$relative] = [IO.File]::ReadAllBytes((Join-Path $source $relative))
+    }
+    if (-not $UpgradeFrom) {
+        [IO.Directory]::CreateDirectory($data) | Out-Null
+        $paths = [ordered]@{
+            cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
+            dataDir = Get-HajimiRelativePath $data 'data'
+        }
+        if ($DesktopOnly) { $paths['desktopOnly'] = $true }
+        $plan['local.json'] = $utf8.GetBytes(($paths | ConvertTo-Json))
+    }
+    $entry = Get-Content -LiteralPath (Join-Path $source $sidecar) -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entry.command = '../../bin/' + [IO.Path]::GetFileName($binary)
+    $entry.args = @()
+    # Native plugin hooks run in the plugin root. Use the installed GUI binary
+    # directly so the notification needs neither a script host nor a console.
+    $notify = [ordered]@{ type = 'command'; command = ('.\bin\' + [IO.Path]::GetFileName($binary) + ' --hook'); timeout = 3 }
+    $hooks = [ordered]@{
+        'hajimi-reminders' = [ordered]@{
+            PreToolUse = @(@{ matcher = '^ask_question$'; hooks = @($notify) })
+            Stop = @($notify)
+        }
+    }
+    $plan['hooks.json'] = $utf8.GetBytes(($hooks | ConvertTo-Json -Depth 8))
+    $plan['plugin.json'] = [IO.File]::ReadAllBytes((Join-Path $source 'plugin.json'))
+    # Switch the App to the new binary only once the other files are ready.
+    $plan[$sidecar] = $utf8.GetBytes(($entry | ConvertTo-Json -Depth 8))
+    if ($UpgradeFrom) {
+        Install-HajimiFiles $plan
+    } else {
+        foreach ($relative in $plan.Keys) { Write-HajimiFile (Join-Path $folder $relative) $plan[$relative] }
+        Test-HajimiPlugin $folder
+        Assert-HajimiInstalled
+        if ($before -cne $after) {
+            $current = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
+            if ($current -cne $before) { throw 'Antigravity 设置刚刚发生变动，请再运行一次安装程序。' }
+            Write-HajimiFile $settings ($utf8.GetBytes($after))
+        }
+    }
+    Remove-HajimiLegacySound
+} finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}
 Write-Output "已安装哈基米额度挂件 $folder"
 if (-not $NoStart -and (Get-Process -Name Antigravity -ErrorAction SilentlyContinue)) {
     # Give the desktop client time to discover and own its sidecar before

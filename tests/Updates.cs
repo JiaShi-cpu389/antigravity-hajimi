@@ -84,6 +84,11 @@ namespace Hajimi
             Check(!restarted.NeedsBubble, "Same release stays quiet");
             Check(restarted.MarkAttempted() && !new UpdateSchedule(path).CanInstallSilently,
                 "Remember failed attempts and manual deferrals");
+            var retry = new UpdateSchedule(path);
+            Check(!retry.Begin(true, time.AddDays(3).AddTicks(-1)) && retry.Begin(true, time.AddDays(3)),
+                "A failed attempt does not change the 24-hour check boundary");
+            retry.Remember(next);
+            Check(retry.CanInstallSilently, "A fresh lookup can offer the failed version again");
             File.WriteAllText(Path.Combine(path, "update-state.json"), "{");
             Check(!new UpdateSchedule(path).Due(DateTime.UtcNow), "Damaged state does not loop");
         }
@@ -171,6 +176,113 @@ namespace Hajimi
             }
         }
 
+        private static void RejectedUpdate(Action action, string message)
+        {
+            try { action(); }
+            catch (InvalidOperationException) { Check(true, message); return; }
+            throw new InvalidOperationException(message);
+        }
+
+        private static void UpdateRootGuards(string output, ReleaseInfo next)
+        {
+            string config = UpdateDirectory(output);
+            string root = Directory.CreateDirectory(Path.Combine(config, "plugins", ReleaseInfo.Project)).FullName;
+            string manifest = Path.Combine(root, "plugin.json");
+            var json = new JavaScriptSerializer();
+            Action<Version> write = v => File.WriteAllText(manifest,
+                json.Serialize(new { name = ReleaseInfo.Project, version = v.ToString() }));
+            write(ReleaseInfo.Current);
+            Check(UpdatePackage.ConfigDirectory(root) == null, "Require local.json");
+            File.WriteAllText(Path.Combine(root, "local.json"), "{}");
+            File.WriteAllText(manifest, "{");
+            Check(UpdatePackage.ConfigDirectory(root) == null, "Reject malformed installed manifest");
+            File.WriteAllText(manifest, json.Serialize(new { name = "other", version = ReleaseInfo.Current.ToString() }));
+            Check(UpdatePackage.ConfigDirectory(root) == null, "Reject another plugin in the same folder");
+            write(ReleaseInfo.Current);
+            Check(UpdatePackage.ConfigDirectory(root) == config, "Recognize installed A");
+            var same = ReleaseInfo.Create("v" + ReleaseInfo.Current, next.Bytes, next.Digest);
+            RejectedUpdate(() => UpdatePackage.Install(root, same, new CancellationToken(true), () => { }),
+                "Reject reinstallation before fetching a signature");
+
+            string data = UpdateDirectory(output);
+            var schedule = new UpdateSchedule(data);
+            Check(schedule.Begin(true, DateTime.UtcNow), "Seed cached offer");
+            schedule.Remember(next);
+            var saved = new UpdateSchedule(data);
+            Check(saved.Offer != null && saved.Offer.Tag == next.Tag && !saved.Due(DateTime.UtcNow),
+                "Require a persistent fresh offer before invoking the offline menu");
+            var prefs = new Preferences { AutoCheckUpdates = true, SilentUpdates = false };
+            int prompts = 0;
+            Func<ReleaseInfo, bool> decline = offer => { prompts++; return false; };
+            // An existing updater remembers its eligibility. The installer must still
+            // reject A if the manifest has changed since the updater was created.
+            using (var hot = new Updates(root, data, prefs))
+            {
+                write(next.Number);
+                Check(UpdatePackage.Matches(root, next.Number) && UpdatePackage.ConfigDirectory(root) == null,
+                    "A cannot take over B just because the manifest matches B");
+                hot.Run(true, decline).Wait();
+                Check(prompts == 1 && hot.CanStart, "Existing A can still show its cached offer");
+                RejectedUpdate(() => UpdatePackage.Install(root, next, new CancellationToken(true), () => { }),
+                    "Reject stale A before fetching a signature");
+                using (var empty = new MemoryStream())
+                    RejectedUpdate(() => UpdatePackage.Apply(root, next, empty, new byte[0],
+                        CancellationToken.None, () => { }), "Recheck stale A before package verification");
+            }
+
+            using (var cold = new Updates(root, data, prefs))
+            {
+                cold.Run(false, decline).Wait();
+                cold.Run(true, decline).Wait();
+                Check(prompts == 1 && cold.CanStart && cold.Message != null && cold.Message.Contains("install.cmd"),
+                    "Restarted A refuses the mismatched installation");
+                write(ReleaseInfo.Current);
+                Check(UpdatePackage.ConfigDirectory(root) == config, "Restored A is eligible again");
+                cold.Run(true, decline).Wait();
+                Check(prompts == 1, "A rejected at startup needs a restart after external repair");
+            }
+            using (var repaired = new Updates(root, data, prefs))
+            {
+                repaired.Run(true, decline).Wait();
+                Check(prompts == 2 && repaired.CanStart, "Restarted, repaired A can retry the cached offer");
+            }
+        }
+
+        private static void UpdateRetryPolicy(string output, ReleaseInfo next)
+        {
+            string data = UpdateDirectory(output);
+            var prefs = new Preferences { AutoCheckUpdates = true, SilentUpdates = true };
+            int lookups = 0, attempts = 0, confirms = 0;
+            Func<CancellationToken, ReleaseInfo> lookup = token => { lookups++; return next; };
+            Action<ReleaseInfo, CancellationToken, Action> install = (offer, token, start) => {
+                start();
+                if (++attempts <= 2) throw new IOException();
+            };
+            Func<ReleaseInfo, bool> confirm = offer => { confirms++; return true; };
+            using (var app = new Updates(data, prefs, true, lookup, install))
+            {
+                app.Run(false, confirm).Wait();
+                Check(attempts == 1 && app.CanStart && !app.Busy && app.Message == null,
+                    "Silent installation failure clears busy state without reporting success");
+                app.Run(false, confirm).Wait();
+                Check(attempts == 1, "No silent retry on the next tick");
+            }
+            var state = new UpdateSchedule(data);
+            Check(state.Offer != null && state.Offer.Tag == next.Tag && !state.CanInstallSilently,
+                "Retain attempted offer after failure");
+            using (var app = new Updates(data, prefs, true, lookup, install))
+            {
+                app.Run(false, confirm).Wait();
+                Check(lookups == 1 && attempts == 1 && confirms == 0, "Restart cannot immediately retry silently");
+                app.Run(true, confirm).Wait();
+                Check(attempts == 2 && confirms == 1 && app.CanStart && !app.Busy &&
+                    app.Message != null && app.Message.Contains("安装未完成"), "Manual failure reports installation stage");
+                app.Run(true, confirm).Wait();
+                Check(lookups == 1 && attempts == 3 && confirms == 2 && !app.CanStart && !app.Busy,
+                    "Manual retry can complete from cache");
+            }
+        }
+
         private static void UpdateFiles(string output, ReleaseInfo next)
         {
             var start = UpdatePackage.Installer(output, output);
@@ -252,6 +364,8 @@ namespace Hajimi
                 ReleaseParser(next);
                 UpdateTiming(path, next);
                 UpdateModes(path, next);
+                UpdateRootGuards(path, next);
+                UpdateRetryPolicy(path, next);
                 UpdateFiles(path, next);
                 UpdatePreview(assets, output, next);
             }

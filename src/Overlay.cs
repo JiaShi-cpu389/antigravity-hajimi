@@ -484,7 +484,7 @@ namespace Hajimi
                         if (quota.Preview(request, value) && showingQuota && IsVisible) PendingCard();
                     })), refresh, cached));
                 if (quota.Finish(request, result, clock.ElapsedMilliseconds, refresh) && showingQuota && IsVisible)
-                    Card(result);
+                    Card(quota.Value);
             }
         }
     }

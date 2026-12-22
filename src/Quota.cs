@@ -86,9 +86,10 @@ namespace Hajimi
             if (pending == null || pending != request) return false;
             pending = null;
             preview = null;
-            Value = result;
+            // A reset can also occur while the UI dispatch queue is busy.
+            Value = result.AtCompletion(DateTimeOffset.UtcNow);
             lastRefresh = refresh;
-            RetryAt = now + (result.Error == null ? 1500 : 5000);
+            RetryAt = now + (Value.Error == null ? 1500 : 5000);
             return true;
         }
 
@@ -110,6 +111,8 @@ namespace Hajimi
         public string Error;
         public DateTimeOffset Observed = DateTimeOffset.UtcNow;
         internal bool FromDesktop { get; private set; }
+        private enum CliIssue { Unknown, Login, Upgrade }
+        private CliIssue cliIssue;
 
         public bool Expired(DateTimeOffset now)
         {
@@ -119,6 +122,11 @@ namespace Hajimi
         internal bool ResetPassed(DateTimeOffset now)
         {
             return Limits.Exists(limit => limit.Reset.HasValue && limit.Reset.Value <= now);
+        }
+
+        internal Quota AtCompletion(DateTimeOffset now)
+        {
+            return Error == null && ResetPassed(now) ? Failed("额度已重置，请稍后重试") : this;
         }
 
         public string Summary()
@@ -143,6 +151,7 @@ namespace Hajimi
             public string status { get; set; }
             public Command command { get; set; }
             public GroupList response { get; set; }
+            public object error { get; set; }
         }
 
         private class Command
@@ -237,8 +246,21 @@ namespace Hajimi
             catch (InvalidOperationException) { return Failed(invalid); }
             catch (FormatException) { return Failed(invalid); }
             if (response == null) return Failed(invalid);
-            if (!desktop && (response.status != "SUCCESS" || response.command == null ||
-                response.command.name != "usage")) return Failed(invalid);
+            if (!desktop)
+            {
+                if (response.command == null || response.command.name != "usage") return Failed(invalid);
+                if (response.status != "SUCCESS")
+                {
+                    // Only classify an explicit usage failure. Never search arbitrary
+                    // JSON fields, or retain a diagnostic from the user's account.
+                    var failure = Failed(invalid);
+                    var error = response.error as IDictionary<string, object>;
+                    object message;
+                    if (response.status == "FAILURE" && error != null && error.TryGetValue("message", out message))
+                        failure.cliIssue = Classify(message as string);
+                    return failure;
+                }
+            }
             GroupList data = desktop ? response.response : response.command.data;
             if (data == null || data.groups == null) return Failed(invalid);
 
@@ -271,7 +293,8 @@ namespace Hajimi
         // The CLI can print a complete success response well before it exits.
         // Only a validated response may be previewed. The exit code and final
         // output still decide what enters the cache.
-        internal static async Task<Quota> ReadUsage(TextReader reader, Action<Quota> preview)
+        internal static async Task<Quota> ReadUsage(TextReader reader, Action<Quota> preview,
+            Func<DateTimeOffset> utcNow = null)
         {
             const int maxChars = 1024 * 1024;
             var buffer = new char[4096];
@@ -288,7 +311,7 @@ namespace Hajimi
                 parsed = null;
                 if (preview == null || buffer[end] != '}') continue;
                 parsed = Parse(json.ToString());
-                if (parsed.Error != null) continue;
+                if (parsed.Error != null || parsed.ResetPassed(utcNow == null ? DateTimeOffset.UtcNow : utcNow())) continue;
                 preview(parsed);
                 preview = null;
             }
@@ -329,6 +352,31 @@ namespace Hajimi
             catch (Exception) { return Failed("暂时无法读取额度"); }
         }
 
+        private static CliIssue Classify(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return CliIssue.Unknown;
+            if (message.IndexOf("sign in", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("login", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("not authenticated", StringComparison.OrdinalIgnoreCase) >= 0)
+                return CliIssue.Login;
+            if (message.IndexOf("unknown command", StringComparison.OrdinalIgnoreCase) >= 0)
+                return CliIssue.Upgrade;
+            return CliIssue.Unknown;
+        }
+
+        internal static Quota ResolveCli(int exitCode, Quota parsed, string stderr, DateTimeOffset now)
+        {
+            // A valid preview may have crossed a reset while the CLI was exiting.
+            if (exitCode == 0 && parsed.Error == null)
+                return parsed.AtCompletion(now);
+
+            CliIssue issue = exitCode == 0 ? CliIssue.Unknown : Classify(stderr);
+            if (issue == CliIssue.Unknown) issue = parsed.cliIssue;
+            if (issue == CliIssue.Login) return Failed("请先运行 agy login");
+            if (issue == CliIssue.Upgrade) return Failed("请升级 Antigravity CLI");
+            return exitCode == 0 ? parsed : Failed("查询失败，请稍后重试");
+        }
+
         private static Quota RunQuery(string executable, string directory, CancellationToken cancellation, Action<Quota> preview)
         {
             using (var process = QuietCli.Start(executable, directory))
@@ -344,12 +392,7 @@ namespace Hajimi
                 if (cancellation.IsCancellationRequested) return Failed("已取消查询");
                 if (!Task.WaitAll(new Task[] { text, errors }, 1500))
                     return Failed("额度服务没有响应");
-                if (process.ExitCode == 0) return text.Result;
-                string error = errors.Result.ToLowerInvariant();
-                if (error.Contains("sign in") || error.Contains("login") || error.Contains("not authenticated"))
-                    return Failed("请先运行 agy login");
-                if (error.Contains("unknown command")) return Failed("请升级 Antigravity CLI");
-                return Failed("查询失败，请稍后重试");
+                return ResolveCli(process.ExitCode, text.Result, errors.Result, DateTimeOffset.UtcNow);
             }
         }
     }
