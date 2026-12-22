@@ -29,6 +29,38 @@ function Get-HajimiDataDirectory {
     return $path.TrimEnd('\')
 }
 
+# Packaging and tests check the source. The installer checks the compiled
+# assembly directly, without depending on the formatting of Desktop.cs.
+function Assert-HajimiVersion {
+    param([Parameter(Mandatory)][string] $Source, [string] $Binary,
+          $Plugin = ([IO.File]::ReadAllText((Join-Path $Source 'plugin.json')) | ConvertFrom-Json))
+    if ($plugin.version -isnot [string] -or $plugin.version -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'plugin.json 的版本号应为三段数字。'
+    }
+    $expected = $plugin.version + '.0'
+    $desktop = [IO.File]::ReadAllText((Join-Path $Source 'src\Desktop.cs'))
+    foreach ($key in 'AssemblyVersion','AssemblyFileVersion') {
+        $pattern = '(?m)^\s*\[assembly:\s*' + $key + '\s*\(\s*"([^"]+)"\s*\)\s*\]'
+        $found = [regex]::Matches($desktop, $pattern)
+        if ($found.Count -ne 1 -or $found[0].Groups[1].Value -cne $expected) {
+            throw "Desktop.cs 的 $key 应与 plugin.json 一致，预期 $expected。"
+        }
+    }
+    $xml = [Xml.XmlDocument]::new()
+    $xml.XmlResolver = $null
+    $xml.LoadXml([IO.File]::ReadAllText((Join-Path $Source 'src\app.manifest')))
+    $ns = [Xml.XmlNamespaceManager]::new($xml.NameTable)
+    $ns.AddNamespace('asm','urn:schemas-microsoft-com:asm.v1')
+    $identity = $xml.SelectNodes('/asm:assembly/asm:assemblyIdentity', $ns)
+    if ($identity.Count -ne 1 -or $identity[0].GetAttribute('version') -cne $expected) {
+        throw "app.manifest 的版本应与 plugin.json 一致，预期 $expected。"
+    }
+    if ($Binary -and ([Diagnostics.FileVersionInfo]::GetVersionInfo($Binary).FileVersion -cne $expected -or
+        [Reflection.AssemblyName]::GetAssemblyName($Binary).Version.ToString() -cne $expected)) {
+        throw '安装包和程序版本不一致。'
+    }
+}
+
 function New-HajimiBinary {
     param([string] $Source, [string] $Data, [switch] $Tests)
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'

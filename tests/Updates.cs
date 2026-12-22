@@ -232,6 +232,7 @@ namespace Hajimi
 
             using (var cold = new Updates(root, data, prefs))
             {
+                Check(cold.Button == "手动更新", "Ineligible installation must not advertise a cached offer");
                 cold.Run(false, decline).Wait();
                 cold.Run(true, decline).Wait();
                 Check(prompts == 1 && cold.CanStart && cold.Message != null && cold.Message.Contains("install.cmd"),

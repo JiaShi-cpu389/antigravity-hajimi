@@ -25,7 +25,7 @@ namespace Hajimi
             {
                 if (completed) return "已安装新版";
                 if (Busy) return applying ? "正在安装…" : downloading ? "正在下载…" : "正在检查…";
-                if (schedule.Offer != null && !schedule.Due(DateTime.UtcNow))
+                if (installed && schedule.Offer != null && !schedule.Due(DateTime.UtcNow))
                     return "更新至 " + schedule.Offer.Tag;
                 return "手动更新";
             }

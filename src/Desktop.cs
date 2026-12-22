@@ -13,8 +13,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyProduct("Antigravity Hajimi")]
 [assembly: AssemblyDescription("Gemini 剩余额度与重置时间")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 namespace Hajimi
 {
@@ -102,8 +102,9 @@ namespace Hajimi
             }
         }
 
-        private static EventWaitHandle Acquire(string data)
+        private static EventWaitHandle Acquire(string data, out bool duplicate)
         {
+            duplicate = false;
             // A plugin reload can start the replacement a little before the
             // old executable has released its handles. Do not hold a reference
             // to the old event while waiting for that handoff.
@@ -120,7 +121,14 @@ namespace Hajimi
                 EventWaitHandle ready;
                 if (EventWaitHandle.TryOpenExisting(live, out ready))
                 {
-                    using (ready) if (ready.WaitOne(0)) return null;
+                    using (ready)
+                    {
+                        if (ready.WaitOne(0))
+                        {
+                            duplicate = true;
+                            return null;
+                        }
+                    }
                 }
                 if (attempt != 25) Thread.Sleep(100);
             }
@@ -153,9 +161,12 @@ namespace Hajimi
             if (!File.Exists(Path.Combine(root, "assets", "hajimi.png")) &&
                 !File.Exists(Path.Combine(root, "assets", "gemini.png"))) return 2;
 
-            using (var exit = Acquire(data))
+            bool duplicate;
+            using (var exit = Acquire(data, out duplicate))
             {
-                if (exit == null) return 0;
+                // The sidecar uses on-failure. If the old build still holds the
+                // channel, don't report a successful handoff and suppress retry.
+                if (exit == null) return duplicate ? 0 : 1;
                 using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, Channel(data, "Show")))
                 using (var refresh = new EventWaitHandle(false, EventResetMode.AutoReset, Channel(data, "Refresh")))
                     return RunOverlay(root, data, cli, exit, show, refresh);

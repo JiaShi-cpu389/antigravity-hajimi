@@ -8,6 +8,9 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or -not [Environment]::Is64BitProce
     throw 'Run with 64-bit Windows PowerShell 5.1.'
 }
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repo 'scripts\Runtime.ps1')
+# Check the real source first. Rewriting fixture versions must not hide drift.
+Assert-HajimiVersion -Source $repo
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $temp = Join-Path $parent ('hajimi-recovery-' + [guid]::NewGuid().ToString('N'))
 $a = Join-Path $temp 'source A'
@@ -24,8 +27,8 @@ $added = Join-Path $root 'src\RecoveryProbe.cs'
 $marker = Join-Path $b 'fault.seen'
 $gate = Join-Path $b 'continue'
 $utf = [Text.UTF8Encoding]::new($true)
-$old = '1.2.1'
-$new = '1.2.2'
+$old = '1.2.2'
+$new = '1.2.3'
 
 function Assert-Case($Condition, $Message) { if (-not $Condition) { throw $Message } }
 function Read-JsonFile($Path) { [IO.File]::ReadAllText($Path) | ConvertFrom-Json }
@@ -64,6 +67,7 @@ function Assert-Installed($Version, $Binary) {
     Assert-Case ($entry.command -ceq ('../../bin/' + $exe) -and $entry.args -is [array] -and !$entry.args.Count) 'Wrong launch entry'
     Assert-Case ($notify.Stop[0].command -ceq $expected -and $notify.PreToolUse[0].hooks[0].command -ceq $expected) 'Divergent hooks'
     Assert-Case ([Diagnostics.FileVersionInfo]::GetVersionInfo($Binary).FileVersion -ceq "$Version.0") 'Incorrect binary version'
+    Assert-HajimiVersion -Source $root -Binary $Binary
     if ($Version -ceq $new) {
         Assert-Case ($null -eq $probeA.Invoke($null,@([string]$root))) 'Old process accepted B'
         Assert-Case ($probeB.Invoke($null,@([string]$root)) -eq $config) 'B cannot update again'
@@ -167,13 +171,63 @@ try {
             Copy-Item -LiteralPath (Join-Path $repo $part) -Destination $src -Recurse
         }
         $version = if ($src -eq $a) { $old } else { $new }
-        foreach ($part in 'plugin.json','src\Desktop.cs') {
+        foreach ($part in 'plugin.json','src\Desktop.cs','src\app.manifest') {
             $path = Join-Path $src $part
             $text = [IO.File]::ReadAllText($path)
-            $pattern = if ($part -eq 'plugin.json') { '(?<="version": ")\d+\.\d+\.\d+' } else { '(?<=Version\(")\d+\.\d+\.\d+' }
+            $pattern = switch ($part) {
+                'plugin.json' { '(?<="version": ")\d+\.\d+\.\d+' }
+                'src\Desktop.cs' { '(?<=Version\(")\d+\.\d+\.\d+' }
+                'src\app.manifest' { '(?<=version=")\d+\.\d+\.\d+(?=\.0")' }
+            }
             [IO.File]::WriteAllText($path, ($text -replace $pattern,$version),$utf)
         }
+        Assert-HajimiVersion -Source $src
     }
+    foreach ($field in 'AssemblyVersion','AssemblyFileVersion','app.manifest') {
+        $isXml = $field -eq 'app.manifest'
+        $part = if ($isXml) { 'src\app.manifest' } else { 'src\Desktop.cs' }
+        $path = Join-Path $b $part
+        $text = [IO.File]::ReadAllText($path)
+        $prefix = if ($isXml) { 'version="' } else { $field + '("' }
+        [IO.File]::WriteAllText($path, $text.Replace($prefix + $new + '.0', $prefix + $old + '.0'), $utf)
+        $rejected = $false
+        try { Assert-HajimiVersion -Source $b }
+        catch { $rejected = $_.Exception.Message.Contains($field) }
+        finally { [IO.File]::WriteAllText($path, $text, $utf) }
+        Assert-Case $rejected "Did not detect stale $field"
+    }
+    Write-Output 'PASS plugin, assembly, file and Win32 manifest versions'
+    # A relocated plugins folder is valid. Neither optional CLI validation
+    # nor cosmetic Windows metadata should block setup or an in-place upgrade.
+    $manual = Join-Path $temp 'manual'
+    $relocated = Join-Path $temp 'relocated'
+    $parentLink = Join-Path $manual 'plugins'
+    $linkedRoot = Join-Path $parentLink 'antigravity-hajimi'
+    $stub = Join-Path $temp 'unused-cli.ps1'
+    [IO.File]::WriteAllText($stub, 'throw "Unexpected CLI launch"')
+    [void][IO.Directory]::CreateDirectory($manual)
+    [void][IO.Directory]::CreateDirectory($relocated)
+    [void](New-Item -ItemType Junction -Path $parentLink -Target $relocated)
+    $win32 = Join-Path $b 'src\app.manifest'
+    $correct = [IO.File]::ReadAllBytes($win32)
+    try {
+        $null = & (Join-Path $a 'scripts\Install.ps1') -ConfigDir $manual -DataDir (Join-Path $temp 'manual data') -AgyPath $stub -NoStart
+        $probe = Get-VersionProbe (Get-ChildItem -LiteralPath (Join-Path $linkedRoot 'bin') -File -Filter '*.exe').FullName
+        Assert-Case ($probe.Invoke($null,@([string]$linkedRoot)) -eq $manual) 'Updater refused relocated plugins'
+        $paths = Join-Path $linkedRoot 'local.json'
+        $saved = [IO.File]::ReadAllText($paths)
+        $pathsJson = $saved | ConvertFrom-Json
+        Assert-Case ((Resolve-HajimiPath $linkedRoot $pathsJson.cliPath) -eq $stub -and
+            (Resolve-HajimiPath $linkedRoot $pathsJson.dataDir) -eq (Join-Path $temp 'manual data')) 'Wrong relative paths'
+        [IO.File]::Copy((Join-Path $a 'src\app.manifest'), $win32, $true)
+        Invoke-Fixture $b $old $true $manual
+        Assert-Case ((Read-JsonFile (Join-Path $relocated 'antigravity-hajimi\plugin.json')).version -ceq $new) 'Upgrade missed relocated folder'
+        Assert-Case ([IO.File]::ReadAllText($paths) -ceq $saved) 'Upgrade changed local paths'
+    } finally {
+        [IO.File]::WriteAllBytes($win32,$correct)
+        [IO.Directory]::Delete($parentLink,$false)
+    }
+    Write-Output 'PASS relocated plugins, no CLI launch, stale Windows label accepted'
     [IO.File]::AppendAllText((Join-Path $b 'assets\quotes.json'), ' ')
     [IO.File]::WriteAllText((Join-Path $b 'src\RecoveryProbe.cs'), '// B only')
     $installer = Join-Path $b 'scripts\Install.ps1'
@@ -235,10 +289,10 @@ try {
     Invoke-Fixture $a $old $false
     Invoke-Fixture $b $new $false
     $manifestBytes = [IO.File]::ReadAllBytes($manifest)
-    foreach ($invalid in '{', '{"name":"wrong","version":"1.2.1"}', '{"name":"antigravity-hajimi","version":"1.2.3"}',
-        '[{"name":"antigravity-hajimi","version":"1.2.1"}]', '{"name":"antigravity-hajimi","version":["1.2.1"]}') {
+    foreach ($invalid in '{', '{"name":"wrong","version":"1.2.2"}', '{"name":"antigravity-hajimi","version":"1.2.4"}',
+        '[{"name":"antigravity-hajimi","version":"1.2.2"}]', '{"name":"antigravity-hajimi","version":["1.2.2"]}') {
         [IO.File]::WriteAllText($manifest,$invalid)
-        $from = if ($invalid.Contains('1.2.3')) { '1.2.3' } else { $old }
+        $from = if ($invalid.Contains('1.2.4')) { '1.2.4' } else { $old }
         Invoke-Fixture $b $from $false
         Assert-Case ([IO.File]::ReadAllText($manifest) -ceq $invalid) 'Overwrote invalid or newer installation'
     }

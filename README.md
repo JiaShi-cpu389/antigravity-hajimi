@@ -4,7 +4,7 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.2 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.2/antigravity-hajimi-1.2.2.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.3 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.3/antigravity-hajimi-1.2.3.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -24,7 +24,7 @@
 
 ### 备用 CLI 登录
 
-安装程序检测到 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.5.22 或更高版本时，会用它校验插件并启用备用查询。CLI 可复用 Windows 凭据管理器中已有的有效登录状态。挂件不会主动发起登录。
+从 v1.2.3 起，安装程序只记录检测到的 [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 路径，供备用查询使用。安装时不再启动 CLI 校验插件。CLI 可复用 Windows 凭据管理器中已有的有效登录状态。挂件不会主动发起登录。
 
 桌面端暂时读不到额度时，挂件才会尝试备用 CLI。**只有 CLI 尚未登录、已退出或登录已过期时，才需要手动登录。** 看到气泡提示「请先运行 `agy login`」时，请按以下步骤操作。
 
@@ -67,11 +67,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ### 更新中断后如何修复
 
-升级到 v1.2.2 时，如果写入或校验失败，安装器会尝试还原旧版。解决文件占用、磁盘空间或权限问题后，可以右键手动重试。断电、强制结束安装进程或还原失败时，若挂件无法启动或一直要求重新安装，请按以下步骤修复。
+从 v1.2.2 起，如果升级过程中写入或校验失败，安装器会尝试还原旧版。解决文件占用、磁盘空间或权限问题后，可以右键手动重试。断电、强制结束安装进程或还原失败时，若挂件无法启动或一直要求重新安装，请按以下步骤修复。
 
 1. 退出挂件和 Antigravity。备份原安装目录中的 `local.json`、全局 `config.json` 和个人数据目录（含 `settings.json` 和 `custom`）。
 2. 从[本项目正式发行页](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)下载与安装目录中 `plugin.json` 版本相同或更高的安装包，**完整解压到另一个目录**，从那里运行 `install.cmd`。自定义安装请沿用原 `-ConfigDir`、`-DataDir` 等参数。不要运行受损目录中的脚本、传入旧的 `-UpgradeFrom` 或手改版本号。
 3. 普通安装会重新计算路径并启用插件。核对配置和数据位置，确认安装成功后重新打开 Antigravity，右键查看版本并检查更新。如果清单丢失、损坏或插件名称不符，先核实目录并从可信备份恢复，保留个人数据。
+
+**安装目录是联接时**　v1.2.3 支持用 Windows 目录联接将整个 `plugins` 目录迁到其他本地磁盘。如果 v1.2.2 因此拒绝安装，可保留联接，退出 Antigravity 后解压新版安装包，从解压目录运行 `install.cmd`。挂件自身的 `antigravity-hajimi` 目录及其子目录仍需是普通目录。跨盘数据和 CLI 使用的 `hajimi-links` 不受影响。
+
+**安装完成后仍显示旧版时**　旧进程可能还没退出。完全退出并重新打开 Antigravity，在挂件右键菜单中核对实际运行的版本。
 
 ## 怎么玩
 
@@ -160,6 +164,16 @@ agy plugin validate --strict .
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Smoke.ps1 -OutputDirectory ..\hajimi-tests
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\UpdateRecovery.ps1
 ```
+
+本地安装只要求挂件程序用于更新的三段版本号与 `plugin.json` 一致。发布时再同步核对 Windows 清单和文件版本。开发者可用上方的 `--strict` 主动查看所有警告。
+
+要离线复测正式包升级，从 [v1.2.1](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/tag/v1.2.1) 和 [v1.2.2](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/tag/v1.2.2) 各下载 `antigravity-hajimi-版本号.zip` 与同名 `.zip.sig`，按原文件名放在同一个目录。使用 64 位 Windows PowerShell 5.1 运行以下命令。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\ReleaseUpgrade.ps1 -ReleaseDirectory ..\hajimi-releases
+```
+
+[升级测试](tests/ReleaseUpgrade.ps1) 使用[固定的发布信息](tests/fixtures/release-v1.2.2.json)、临时安装目录和模拟 CLI，调用旧版更新器验签、安装和回滚，并分别检查正式版和当前源码的进程接管。要覆盖跨盘路径，追加 `-OtherDriveDirectory` 并指定与 `%TEMP%` 不同盘的可写目录。测试不启动 Antigravity，宿主是否自动重试需另行验证。
 
 诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Refresh` 会通知运行中的挂件刷新。`Usage` 在当前进程直接查询。普通终端通常没有桌面端提供的会话，只能使用已配置的备用 CLI。
 
