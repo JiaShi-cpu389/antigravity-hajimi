@@ -214,6 +214,11 @@ namespace Hajimi
             UpdateActions();
         }
 
+        internal void OpenSounds()
+        {
+            if (page != 2) Switch(2);
+        }
+
         private void Switch(int index)
         {
             StopPreview();

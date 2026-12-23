@@ -65,6 +65,7 @@ function Assert-Installed($Version, $Binary) {
     $expected = '.\bin\' + $exe + ' --hook'
     Assert-Case ($meta.name -ceq 'antigravity-hajimi' -and $meta.version -ceq $Version) 'Incorrect plugin identity'
     Assert-Case ($entry.command -ceq ('../../bin/' + $exe) -and $entry.args -is [array] -and !$entry.args.Count) 'Wrong launch entry'
+    Assert-Case ($entry.restart_policy -ceq 'on-failure') 'Wrong sidecar restart policy'
     Assert-Case ($notify.Stop[0].command -ceq $expected -and $notify.PreToolUse[0].hooks[0].command -ceq $expected) 'Divergent hooks'
     Assert-Case ([Diagnostics.FileVersionInfo]::GetVersionInfo($Binary).FileVersion -ceq "$Version.0") 'Incorrect binary version'
     Assert-HajimiVersion -Source $root -Binary $Binary
@@ -311,8 +312,22 @@ try {
     Assert-Restored
     Write-Output 'PASS stale offer, version, invalid target, uninstall and reparse guards'
 
-    # A clean, uninstrumented installer must accept the very same A -> B offer.
+    # Omit the policy from B's source, so the plan and the written file agree.
+    # Only the post-install check can detect the missing restart policy.
     [IO.File]::WriteAllText($installer,$plain,$utf)
+    $sourceSide = Join-Path $b 'sidecars\hajimi\sidecar.json'
+    $original = [IO.File]::ReadAllBytes($sourceSide)
+    try {
+        $entry = Read-JsonFile $sourceSide
+        $entry.PSObject.Properties.Remove('restart_policy')
+        [IO.File]::WriteAllText($sourceSide, ($entry | ConvertTo-Json -Depth 8), $utf)
+        Invoke-Fixture $b $old $false
+        Assert-Case ($diagnostic.Contains('restart_policy')) 'Expected the post-install policy check'
+        Assert-Restored
+    } finally { [IO.File]::WriteAllBytes($sourceSide,$original) }
+    Write-Output 'PASS missing restart_policy rejected after writing, A restored'
+
+    # A clean, uninstrumented installer must accept the very same A -> B offer.
     Invoke-Fixture $b $old $true
     Assert-Installed $new $binaryB
     Invoke-Fixture $b $old $false

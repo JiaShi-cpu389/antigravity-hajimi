@@ -8,6 +8,49 @@ using System.Windows.Media;
 
 namespace Hajimi
 {
+    // IDs are saved in settings.json. Keep retired ID 1 unused.
+    internal static class Sounds
+    {
+        internal const int Default = 2;
+
+        internal sealed class Effect
+        {
+            internal readonly int Id;
+            internal readonly string Label, Down, Up;
+
+            internal Effect(int id, string label, string down = null, string up = null)
+            {
+                Id = id;
+                Label = label;
+                Down = down;
+                Up = up;
+            }
+        }
+
+        private static readonly Effect[] effects = {
+            new Effect(0, "静音"),
+            new Effect(Default, "嘀嘟", "ToneDown.wav", "ToneUp.wav"),
+            new Effect(3, "鸭鸭", "DuckDown.wav", "DuckUp.wav"),
+            new Effect(4, "软糖猫爪", "JellyPaw.wav"),
+            new Effect(5, "布丁木琴", "PuddingMallet.wav"),
+            new Effect(6, "星砂轻触", "Stardust.wav"),
+            new Effect(7, "双星铃", "TwinBell.wav"),
+            new Effect(8, "魔法滑音", "MagicSlide.wav"),
+            new Effect(9, "午后和弦", "AfternoonChord.wav"),
+            new Effect(10, "歪头喵", "CuriousMeow.wav"),
+            new Effect(11, "撒娇喵", "SweetMeow.wav")
+        };
+        internal static readonly int[] Ids = effects.Select(effect => effect.Id).ToArray();
+
+        internal static Effect Get(int id)
+        {
+            return Array.Find(effects, effect => effect.Id == id) ??
+                Array.Find(effects, effect => effect.Id == Default);
+        }
+
+        internal static string Name(int id) { return Get(id).Label; }
+    }
+
     internal sealed class Preferences
     {
         public int Size = 1;
@@ -28,8 +71,7 @@ namespace Hajimi
         public bool Reminders = true;
         public bool AutoCheckUpdates = true;
         public bool SilentUpdates = true;
-        // Persisted IDs: 0 muted, 2 tone, 3 duck. ID 1 was retired.
-        public int Sound = 2;
+        public int Sound = Sounds.Default;
         public int Skin = 0;
         public string CustomSkin;
         public string CustomSound;
@@ -42,11 +84,11 @@ namespace Hajimi
             try
             {
                 var p = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path));
-                if (p != null && p.Size >= 0 && p.Size <= 2 && p.Sound >= 0 && p.Sound <= 3 &&
+                if (p != null && p.Size >= 0 && p.Size <= 2 &&
                     p.X >= 0 && p.X <= 1 && p.Y >= 0 && p.Y <= 1)
                 {
                     if (p.Skin != 1) p.Skin = 0;
-                    if (p.Sound == 1) p.Sound = 2;
+                    p.Sound = Sounds.Get(p.Sound).Id;
                     return p;
                 }
             }
@@ -201,6 +243,7 @@ namespace Hajimi
         private readonly Action<string> onCustomError;
         private int generation;
         private Clip down, up;
+        private Sounds.Effect active;
 
         internal VoiceBank(string assets, Action<string> onCustomError = null)
         {
@@ -210,8 +253,11 @@ namespace Hajimi
 
         internal void Select(int sound, string customPath = null)
         {
+            var effect = string.IsNullOrEmpty(customPath) ? Sounds.Get(sound) : null;
+            // Repeated previews of the same built-in sound can overlap too.
+            if (effect != null && active == effect) return;
             Dispose();
-            if (!string.IsNullOrEmpty(customPath))
+            if (effect == null)
             {
                 int selected = generation;
                 Action failure = delegate {
@@ -224,10 +270,9 @@ namespace Hajimi
                 catch (Exception) { failure(); }
                 return;
             }
-            if (sound == 0) return;
-            string name = sound == 3 ? "Duck" : "Tone";
-            down = new Clip(Path.Combine(assets, name + "Down.wav"));
-            up = new Clip(Path.Combine(assets, name + "Up.wav"));
+            if (effect.Down != null) down = new Clip(Path.Combine(assets, effect.Down));
+            if (effect.Up != null) up = new Clip(Path.Combine(assets, effect.Up));
+            active = effect;
         }
 
         internal void Play(bool press)
@@ -239,6 +284,7 @@ namespace Hajimi
         public void Dispose()
         {
             generation++;
+            active = null;
             if (down != null) down.Close();
             if (up != null) up.Close();
             down = up = null;

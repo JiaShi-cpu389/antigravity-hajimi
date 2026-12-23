@@ -4,13 +4,13 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.3 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.3/antigravity-hajimi-1.2.3.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.4 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.4/antigravity-hajimi-1.2.4.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
 哈基米的原始角色设计来自 **zipzipzipe**。左图是默认的紫发「哈基米」，右图是「炫彩哈基米」，蓝紫色发丝上带有柔和的欧泊虹光。
 
-右键点击哈基米，在「形象」菜单中即可切换。挂件会记住你的选择，两套形象均支持深色和浅色模式。
+右键点击哈基米，展开「形象与大小」即可切换。挂件会记住你的选择，两套形象均支持深色和浅色模式。
 
 *图中额度为演示数据。实际显示以当前登录账号返回的窗口为准。*
 
@@ -30,7 +30,7 @@
 
 1. 打开 PowerShell，运行 `agy login`。
 2. 在浏览器中选择**与反重力桌面端相同的 Google 账号**，按提示完成授权。
-3. 回到 PowerShell，运行 `agy login --status` 检查登录状态。若没有显示文字，可运行 `$LASTEXITCODE`，返回 `0` 表示已登录。确认后，右键点击哈基米，选择「刷新 Gemini 额度」。
+3. 回到 PowerShell，运行 `agy login --status` 检查登录状态。若没有显示文字，可运行 `$LASTEXITCODE`，返回 `0` 表示已登录。确认后，右键点击哈基米，选择「刷新额度」。
 
 若 PowerShell 找不到 `agy`，可在 `agy.exe` 所在目录打开 PowerShell，将命令中的 `agy` 换成 `.\agy.exe`。若使用 1.5.22 至 1.5.27 版，请直接运行 `agy` 并按提示登录，或升级到支持 `agy login` 的版本。详见 [官方登录说明](https://antigravity.google/docs/install/?tab=cli)和 [CLI 更新日志](https://antigravity.google/docs/changelog/?tab=cli)。
 
@@ -49,19 +49,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 ## 更新设置
 
 > [!IMPORTANT]
-> **自行修改源码或内置素材时，请右键点击哈基米，关闭「自动检查更新」。** 只关闭「静默自动更新」会切换到提醒模式。
+> **自行修改源码或内置素材时，请右键点击哈基米，展开「更新与缓存」，关闭「自动检查更新」。** 只关闭「静默自动更新」会切换到提醒模式。
 >
 > **Fork 后，自动检查和手动更新默认仍指向原仓库 [JiaShi-cpu389/antigravity-hajimi](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。** 安装原仓库的正式版会覆盖已安装副本中的改动。要保留自己的修改，建议在自己的源码中合并上游改动，再运行 `install.cmd`。
 
-**v1.2.0 或更早版本的用户请手动安装一次最新版。** v1.2.1 用户可在挂件内直接升级。沿用原数据目录即可保留个人设置和通过右键菜单添加的台词、形象及音效。此后默认静默更新，右键点击哈基米即可查看当前版本和调整更新方式。
+**v1.2.0 或更早版本的用户请手动安装一次最新版。** v1.2.1 用户可在挂件内直接升级。沿用原数据目录即可保留个人设置和通过右键菜单添加的台词、形象及音效。此后默认静默更新，右键点击哈基米即可查看当前版本，展开「更新与缓存」可调整更新方式。
 
-| 想要的效果 | 右键菜单设置 |
+| 想要的效果 | 「更新与缓存」中的设置 |
 | --- | --- |
 | 静默更新（默认） | 同时开启「自动检查更新」和「静默自动更新」，发现正式新版后自动下载、校验并安装 |
 | 只提醒 | 保留「自动检查更新」，关闭「静默自动更新」。同一新版只提醒一次，点击气泡确认后才下载 |
 | 完全手动 | 关闭「自动检查更新」。需要时点击「手动更新」，有新版时确认后安装 |
 
-挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。手动操作可随时发起，错过气泡可右键选择「更新至…」。若新版未自动加载，请重新打开反重力。
+挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。手动操作可随时发起，错过气泡可从「更新与缓存」选择「更新至…」。若新版未自动加载，请重新打开反重力。
 
 更新检查通过系统网络设置访问 GitHub 的[公开 Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与额度查询相互独立。挂件不会向 GitHub 发送登录凭据、额度或会话内容。安装前会核对 ZIP 的 SHA-256、[作者签名](src/Publisher.cs)（RSA-PSS）和包内版本。校验失败时停止安装。
 
@@ -86,7 +86,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | 拖动哈基米 | 靠近窗口边缘自动吸附，左侧会镜像，位置可记住 |
 | 右键 | 刷新或清除额度缓存、调节角色和气泡大小、开关提醒、切换形象和音效、管理自定义内容、复位或退出 |
 
-默认音效为「嘀嘟」，按下和松开各响一声。连续点击可以叠加播放。右键可切换到「鸭鸭」、静音或导入自己的音效。退出后，可在 Antigravity 里说“显示哈基米额度挂件”来唤回。
+右键菜单会显示当前形象、音效和更新方式。点分组标题可以展开或收起，切换分组时会自动收起上一组。退出后，可在 Antigravity 里说“显示哈基米额度挂件”来唤回。
+
+![哈基米右键菜单，从左到右依次为收起状态、点击音效和形象与大小](docs/menu.png)
+
+### 点击音效
+
+右键展开「点击音效」，点名称即可试听并使用，菜单会保持展开。再点一次可重听。选择「静音」关闭音效，点「＋ 自定义」可导入自己的声音。
+
+- **按下、松开各响一次**　嘀嘟（默认）、鸭鸭。
+- **只在按下时响一次**　软糖猫爪、布丁木琴、星砂轻触、双星铃、魔法滑音、午后和弦、歪头喵、撒娇喵。
+
+连续点击可以叠加播放。挂件会记住上次选择。
 
 ### 额度显示
 
@@ -102,13 +113,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 **左键查看**时，哈基米通过反重力桌面端的本地接口读取 Gemini 额度摘要，优先复用客户端已有的数据，在气泡里显示剩余额度和重置时间。读取成功时无需启动 CLI。
 
-**右键选择「刷新」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询额度。如遇登录提示，请参阅[备用 CLI 登录](#备用-cli-登录)。
+**右键选择「刷新额度」**会请桌面端主动更新额度，可能需要联网。只有桌面端无法返回有效额度时，挂件才会尝试已配置的官方 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。挂件在启动和闲置时不会主动查询额度。如遇登录提示，请参阅[备用 CLI 登录](#备用-cli-登录)。
 
 如果某个额度窗口已到重置时间，挂件会丢弃整份过期读数。桌面端返回过期读数时仍可使用备用 CLI。如果备用结果也过期，请稍后刷新。
 
 ## 调整大小
 
-右键点击哈基米，分别拖动「角色大小」和「气泡大小」，也可以点击数字框输入百分比后按回车。范围为 60% 至 160%，每档相差 5 个百分点。调节时实时预览，松开后自动保存。旧版的大小设置会作为两项的初始值。
+右键点击哈基米，展开「形象与大小」，分别拖动「角色大小」和「气泡大小」，也可以点击数字框输入百分比后按回车。范围为 60% 至 160%，每档相差 5 个百分点。调节时实时预览，松开后自动保存。旧版的大小设置会作为两项的初始值。
 
 ## 桌面提醒
 
@@ -127,7 +138,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ## 自定义
 
-右键点击哈基米，选择「自定义台词、形象和音效…」。修改后立即生效。
+右键点击哈基米，选择「自定义内容」。修改后立即生效。
 
 - **台词**　输入后可以先点「试说」，再点「添加」。单句最多 60 个字符、4 行，支持编辑和删除。
 - **形象**　选择「导入并使用…」，支持 PNG、JPG 和 JPEG，单张最大 12 MB、1600 万像素。推荐使用透明背景的 PNG。
@@ -139,7 +150,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 - 桌面端读取已在 Windows 版 Antigravity 2.42.0 验证。客户端内部的 `RetrieveUserQuotaSummary` 接口可能随版本变化。仅桌面端模式下，读取失败时挂件会直接提示。
 - 挂件常驻一个进程，连续点击会合并为一次查询。备用 CLI 的有效结果可复用 60 秒，期间仍优先尝试桌面端。挂件只为本次 CLI 查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
-- 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。右键「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新」。
+- 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。右键选择「更新与缓存」→「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新额度」。
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
@@ -173,9 +184,11 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\UpdateReco
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\ReleaseUpgrade.ps1 -ReleaseDirectory ..\hajimi-releases
 ```
 
-[升级测试](tests/ReleaseUpgrade.ps1) 使用[固定的发布信息](tests/fixtures/release-v1.2.2.json)、临时安装目录和模拟 CLI，调用旧版更新器验签、安装和回滚，并分别检查正式版和当前源码的进程接管。要覆盖跨盘路径，追加 `-OtherDriveDirectory` 并指定与 `%TEMP%` 不同盘的可写目录。测试不启动 Antigravity，宿主是否自动重试需另行验证。
+[升级测试](tests/ReleaseUpgrade.ps1) 使用[固定的发布信息](tests/fixtures/release-v1.2.2.json)、临时安装目录和模拟 CLI，调用旧版更新器验签、安装和回滚，并分别检查正式版和当前源码的进程接管。要覆盖跨盘路径，追加 `-OtherDriveDirectory` 并指定与 `%TEMP%` 不同盘的可写目录。
 
-诊断命令请指向已安装的副本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Refresh` 会通知运行中的挂件刷新。`Usage` 在当前进程直接查询。普通终端通常没有桌面端提供的会话，只能使用已配置的备用 CLI。
+离线测试中的 `timeout-manual-relaunch` 由脚本在超时后再次启动挂件。要验证 [Antigravity 的重启策略](https://antigravity.google/docs/sidecars/)，需在独立 Windows 测试账号中使用桌面端。分别记录首次启动、超时退出和宿主再次启动的进程编号及时间，排除 `--hook` 提醒进程。确认新版就绪信号、右键菜单版本和唯一常驻实例后，再判定接管成功。手动重开客户端的结果单独记录。
+
+诊断命令请指向已安装的副本。`Status` 只能检查共享的退出事件是否存在，无法区分新旧版本。可将 `Status` 换成 `Show`、`Refresh`、`Usage` 或 `Exit`。`Refresh` 会通知运行中的挂件刷新。`Usage` 在当前进程直接查询。普通终端通常没有桌面端提供的会话，只能使用已配置的备用 CLI。
 
 ```powershell
 Push-Location (Join-Path $HOME '.gemini\config\plugins\antigravity-hajimi')

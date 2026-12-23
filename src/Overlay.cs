@@ -116,11 +116,15 @@ namespace Hajimi
 
         private void Menu()
         {
+            var area = host.WorkArea();
             options.Build(prefs, () => Request(true, true),
                 index => { prefs.Skin = index; SelectSkin(null); },
                 percent => { prefs.CharacterPercent = percent; ResizeView(false); },
                 percent => { prefs.BubblePercent = percent; ResizeView(true); },
-                index => { prefs.Sound = index; SelectSound(null); },
+                index => {
+                    if (prefs.Sound == index && string.IsNullOrEmpty(prefs.CustomSound)) voice.Play(true);
+                    else { prefs.Sound = index; SelectSound(null); }
+                },
                 enabled => {
                     prefs.Reminders = enabled;
                     if (!enabled) { notices.Clear(); if (notifying) Dismiss(); }
@@ -136,7 +140,8 @@ namespace Hajimi
                     if (updateBubble) Dismiss();
                     nextUpdate = clock.ElapsedMilliseconds + 2000;
                 },
-                updates.Button, updates.CanStart ? (Action)(() => StartUpdate(true)) : null);
+                updates.Button, updates.CanStart ? (Action)(() => StartUpdate(true)) : null,
+                area.Dpi > 0 ? area.H / area.Scale : 0);
             options.IsOpen = true;
         }
 
@@ -224,7 +229,7 @@ namespace Hajimi
             dismissAt = clock.ElapsedMilliseconds + (message.EndsWith(Reminder.QuestionText, StringComparison.Ordinal) ? 9000 : 6500);
         }
 
-        private void Manage()
+        private void Manage(int page)
         {
             if (manager == null)
             {
@@ -233,6 +238,7 @@ namespace Hajimi
                 manager.Closed += delegate { manager = null; };
                 manager.Show();
             }
+            if (page == 2) manager.OpenSounds();
             if (manager.WindowState == WindowState.Minimized) manager.WindowState = WindowState.Normal;
             manager.Activate();
         }

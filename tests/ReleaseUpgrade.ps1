@@ -188,8 +188,9 @@ public static class HajimiOfflineRelease {
 }
 
 function Test-ReleaseHandoff([string]$OldExe, [string]$NewExe, [string]$InstallRoot, [string]$Data,
-    [switch]$ExpectTimeoutFailure) {
-    # Both historical binaries must contend for the same *isolated* data directory.
+    [string]$Build, [int]$ExpectedTimeoutExit) {
+    # Both builds contend for the same isolated data directory. Only the test
+    # script starts peers here, so this cannot verify Antigravity's retry policy.
     $sandbox = Join-Path $Data ('handoff-' + [guid]::NewGuid().ToString('N'))
     $runner = Join-Path $sandbox 'probe.ps1'
     $children = [Collections.Generic.List[Diagnostics.Process]]::new()
@@ -260,7 +261,7 @@ exit $code
     try {
         [IO.File]::WriteAllText($runner,$worker)
         [IO.File]::WriteAllText((Join-Path $sandbox 'settings.json'),'{"AutoCheckUpdates":false,"Reminders":false}')
-        foreach ($mode in 'old-first','brief-overlap','timeout-restart') {
+        foreach ($mode in 'old-first','brief-overlap','timeout-manual-relaunch') {
             $old = Start-ReleasePeer $OldExe
             Wait-ReleaseMarker $old 'ready'
             Assert-ReleaseCase ((Test-ReleaseReady $liveA) -and !(Test-ReleaseReady $liveB)) 'Only A should be live'
@@ -271,11 +272,13 @@ exit $code
                 Start-Sleep -Milliseconds 300
                 Assert-ReleaseCase (!$new.HasExited -and !(Test-ReleaseReady $liveB)) 'B should still be waiting'
                 Stop-ReleasePeer $old $a
-            } elseif ($mode -eq 'timeout-restart') {
+                $detail = 'waiting process became ready after the old build exited'
+            } elseif ($mode -eq 'timeout-manual-relaunch') {
                 Assert-ReleaseCase ($new.WaitForExit(8000) -and $watch.ElapsedMilliseconds -ge 2400) 'Expected handoff timeout'
-                Assert-ReleaseCase (($new.ExitCode -ne 0) -eq [bool]$ExpectTimeoutFailure) "Unexpected timeout exit code $($new.ExitCode)"
+                Assert-ReleaseCase ($new.ExitCode -eq $ExpectedTimeoutExit) "$Build timeout exited $($new.ExitCode), expected $ExpectedTimeoutExit"
                 Assert-ReleaseCase ((Test-ReleaseReady $liveA) -and !(Test-ReleaseReady $liveB) -and
                     ![IO.File]::Exists((Join-Path $sandbox "$($new.Id).ready"))) 'B never became ready while A held the slot'
+                $detail = "timeout exit $($new.ExitCode), script relaunched the new build and confirmed readiness"
                 Stop-ReleasePeer $old $a
                 $new = Start-ReleasePeer $NewExe
             }
@@ -286,11 +289,11 @@ exit $code
                 Assert-ReleaseCase ($duplicate.WaitForExit(8000) -and $duplicate.ExitCode -eq 0 -and
                     ![IO.File]::Exists((Join-Path $sandbox "$($duplicate.Id).ready")) -and !$new.HasExited -and
                     (Test-ReleaseReady $liveB)) 'A duplicate must exit quietly without replacing the ready instance'
+                $detail = 'duplicate exited 0, original instance stayed ready'
             }
             Stop-ReleasePeer $new $b
             Assert-ReleaseCase (!(Test-ReleaseReady $liveB)) 'B ready event outlived its window'
-            $build = if ($ExpectTimeoutFailure) { 'current source' } else { 'v1.2.2 release' }
-            Write-Output "PASS $build handoff $mode"
+            Write-Output "PASS offline $Build handoff $mode ($detail)"
         }
     } finally {
         foreach ($child in $children) {
@@ -430,12 +433,12 @@ function Test-ReleaseUpgrade([string]$Mode) {
     }
     Write-Output "PASS signed A -> B $Mode, entries, paths, user data and eligibility"
     if ($Mode -eq 'desktop') {
-        Test-ReleaseHandoff $oldExe $newExe $root $data
+        Test-ReleaseHandoff $oldExe $newExe $root $data -Build 'v1.2.2 release' -ExpectedTimeoutExit 0
         # The historical ZIP must stay byte-for-byte unchanged. Test the new
         # startup behavior in a separate build, never a patched release binary.
         $candidate = New-HajimiBinary -Source $repo -Data (Join-Path $work 'candidate')
         Assert-HajimiVersion -Source $repo -Binary $candidate
-        Test-ReleaseHandoff $oldExe $candidate $root $data -ExpectTimeoutFailure
+        Test-ReleaseHandoff $oldExe $candidate $root $data -Build 'current source' -ExpectedTimeoutExit 1
     }
 }
 

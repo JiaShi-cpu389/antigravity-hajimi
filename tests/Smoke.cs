@@ -573,9 +573,45 @@ namespace Hajimi
             Check(totals.Values.All(count => count == rounds), "Equal frequencies and no repeats across the boundary");
         }
 
+        private static void BuiltInSounds(string assets, string settings)
+        {
+            Check(Sounds.Ids.SequenceEqual(new[] { 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }),
+                "Built-in sound IDs, excluding the retired slot");
+            Check(Sounds.Ids.Select(Sounds.Name).Distinct().Count() == Sounds.Ids.Length,
+                "Each sound has its own menu label");
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int id in Sounds.Ids)
+            {
+                var effect = Sounds.Get(id);
+                Check(effect.Id == id && (effect.Down != null) == (id != 0) &&
+                    (effect.Up != null) == (id == 2 || id == 3), "Press and release mapping for " + effect.Label);
+                new Preferences { Sound = id, CharacterPercent = 115, Skin = 1 }.Write(settings);
+                var saved = Preferences.Read(settings);
+                Check(saved.Sound == id && saved.Skin == 1 && saved.CharacterPercent == 115,
+                    "Persistent sound " + effect.Label);
+                foreach (string name in new[] { effect.Down, effect.Up })
+                {
+                    if (name == null) continue;
+                    Check(Path.GetFileName(name) == name && files.Add(name), "Distinct built-in asset " + name);
+                    byte[] wav = File.ReadAllBytes(Path.Combine(assets, name));
+                    Check(wav.Length > 100 && Encoding.ASCII.GetString(wav, 0, 4) == "RIFF"
+                        && Encoding.ASCII.GetString(wav, 8, 4) == "WAVE"
+                        && BitConverter.ToInt32(wav, 4) == wav.Length - 8 && BitConverter.ToInt32(wav, 24) == 44100,
+                        "Valid RIFF sample at 44100 Hz: " + name);
+                    Check(BitConverter.ToInt16(wav, 20) == 1 && BitConverter.ToInt16(wav, 22) == 1
+                        && BitConverter.ToInt16(wav, 34) == 16, "16-bit mono PCM: " + name);
+                }
+            }
+            new Preferences { Sound = 999, CustomSound = "tap.wav", BubblePercent = 85 }.Write(settings);
+            var fallback = Preferences.Read(settings);
+            Check(fallback.Sound == 2 && fallback.CustomSound == "tap.wav" && fallback.BubblePercent == 85,
+                "Unknown sound ID preserves the custom selection and unrelated settings");
+        }
+
         private static void State(string assets, string data)
         {
             string file = Path.Combine(data, "test-settings.json");
+            BuiltInSounds(assets, file);
             Check(new Preferences().Sound == 2, "New installations default to the tone");
             File.WriteAllText(file, "{\"Sound\":1,\"CustomSound\":\"tap.wav\",\"Skin\":1}");
             var migrated = Preferences.Read(file);
@@ -640,15 +676,6 @@ namespace Hajimi
             File.SetLastWriteTimeUtc(single, DateTime.UtcNow.AddSeconds(-1));
             Check(small.Next() == "你好", "Reload valid edited dialogue without restart");
             File.Delete(single);
-            foreach (string name in new[] { "ToneDown.wav", "ToneUp.wav", "DuckDown.wav", "DuckUp.wav" })
-            {
-                byte[] wav = File.ReadAllBytes(Path.Combine(assets, name));
-                Check(wav.Length > 100 && System.Text.Encoding.ASCII.GetString(wav, 0, 4) == "RIFF"
-                    && BitConverter.ToInt32(wav, 4) == wav.Length - 8 && BitConverter.ToInt32(wav, 24) == 44100,
-                    "Valid RIFF sample at 44100 Hz");
-                Check(BitConverter.ToInt16(wav, 20) == 1 && BitConverter.ToInt16(wav, 22) == 1
-                    && BitConverter.ToInt16(wav, 34) == 16, "16-bit mono PCM");
-            }
             Check(!Desktop.Signal(data, "Status"), "Isolated session");
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Desktop.Channel(data, "Show")))
                 Check(Desktop.Signal(data, "Show") && signal.WaitOne(0), "Single-instance signaling");

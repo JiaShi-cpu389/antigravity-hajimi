@@ -323,19 +323,72 @@ namespace Hajimi
             {
                 var art = new Portrait(assets, dark);
                 art.ShowUpdate(next.Tag, false);
-                scene.Children.Add(new Border { Width = 308, Height = 452, Child = new Viewbox { Child = art },
+                scene.Children.Add(new Border { Width = 308, Height = 468, Child = new Viewbox { Child = art },
                     Background = Portrait.ColorBrush(dark ? "#151927" : "#f4f5fd") });
                 var menu = new Options(art, dark);
                 var prefs = new Preferences { SilentUpdates = dark };
-                int writes = 0, actions = 0;
-                menu.Build(prefs, null, null, null, null, null, null, null, null, null, null,
-                    () => writes++, dark ? "手动更新" : "更新至 " + next.Tag, () => actions++);
+                int writes = 0, actions = 0, previews = 0, page = -1;
+                Action<double> build = height => menu.Build(prefs, () => {}, i => prefs.Skin = i,
+                    i => prefs.CharacterPercent = i, i => prefs.BubblePercent = i,
+                    i => { prefs.CustomSound = null; prefs.Sound = i; previews++; },
+                    flag => prefs.Reminders = flag, i => page = i, () => {}, () => {}, () => {},
+                    () => writes++, dark ? "手动更新" : "更新至 " + next.Tag, () => actions++, height);
+                prefs.CustomSound = "test.wav";
+                build(360);
                 var panel = (Border)menu.Child;
+                Func<string, DependencyObject> find = name => LogicalTreeHelper.FindLogicalNode(panel, name);
+                ((ToggleButton)find("Sounds")).IsChecked = true;
+                panel.Measure(new Size(320, 360));
+                panel.Arrange(new Rect(panel.DesiredSize));
+                panel.UpdateLayout();
+                Check(panel.DesiredSize.Height <= 341 && ((ScrollViewer)panel.Child).ScrollableHeight > 0,
+                    "Short displays scroll within the available height");
+                Check(!Sounds.Ids.Any(n => ((RadioButton)find("Sound" + n)).IsChecked == true),
+                    "Custom sound takes precedence over the previous built-in");
+                prefs.CustomSound = null;
+                build(820);
                 menu.Child = null;
-                var grids = ((StackPanel)panel.Child).Children.OfType<UniformGrid>().ToList();
-                var toggles = grids.Single(g => g.Children[0] is CheckBox);
-                var check = (CheckBox)toggles.Children[0];
-                var silent = (CheckBox)toggles.Children[1];
+                panel.UpdateLayout();
+                var appearance = (ToggleButton)find("Appearance");
+                var sounds = (ToggleButton)find("Sounds");
+                var maintenance = (ToggleButton)find("Maintenance");
+                panel.Measure(new Size(320, double.PositiveInfinity));
+                double closedHeight = panel.DesiredSize.Height;
+                Check(closedHeight <= 310, "Compact menu by default");
+                appearance.IsChecked = true;
+                var skin = (RadioButton)find("Skin0");
+                sounds.IsChecked = true;
+                panel.UpdateLayout();
+                panel.Measure(new Size(320, double.PositiveInfinity));
+                Check(appearance.IsChecked == false && panel.DesiredSize.Height > closedHeight &&
+                    panel.DesiredSize.Height <= 452, "Sound menu height " + closedHeight + " -> " + panel.DesiredSize.Height +
+                    ", appearance expanded: " + appearance.IsChecked);
+                Check(((RadioButton)find("Sound2")).IsChecked == true, "Show active sound");
+                foreach (int id in Sounds.Ids)
+                {
+                    var choice = (RadioButton)find("Sound" + id);
+                    choice.IsChecked = true;
+                    choice.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    Check(prefs.Sound == id && sounds.IsChecked == true &&
+                        Sounds.Ids.Count(n => ((RadioButton)find("Sound" + n)).IsChecked == true) == 1,
+                        "Sound selection and preview keep the section open");
+                }
+                Check(skin.IsChecked == true, "Picking sounds does not deselect the active skin");
+                var current = (RadioButton)find("Sound11");
+                current.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(previews == Sounds.Ids.Length + 1, "Replay selected sound");
+                var custom = ((UniformGrid)current.Parent).Children.OfType<Button>().Single();
+                custom.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(page == 2, "Sound shortcut opens personal audio");
+                sounds.IsChecked = false;
+                panel.UpdateLayout();
+                panel.Measure(new Size(320, double.PositiveInfinity));
+                Check(Math.Abs(panel.DesiredSize.Height - closedHeight) < 1, "Collapse menu back to its original height");
+                sounds.IsChecked = true;
+                maintenance.IsChecked = true;
+                Check(sounds.IsChecked == false, "Collapse sound panel on section change");
+                var check = (CheckBox)find("AutoCheck");
+                var silent = (CheckBox)find("Silent");
                 check.IsChecked = false;
                 check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(!prefs.AutoCheckUpdates && !silent.IsEnabled && silent.IsChecked == false, "Turn off all automation");
@@ -344,16 +397,17 @@ namespace Hajimi
                 silent.IsChecked = !dark;
                 silent.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(prefs.AutoCheckUpdates && prefs.SilentUpdates == !dark && writes == 3, "Independent menu toggles");
-                var row = grids.Single(g => g.Children[0] is TextBlock);
-                row.Children[1].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                ((Button)find("ManualUpdate")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Check(actions == 1, "Manual menu action");
                 silent.IsChecked = dark;
-                panel.Measure(new Size(284, double.PositiveInfinity));
+                if (dark) sounds.IsChecked = true;
+                panel.Measure(new Size(320, double.PositiveInfinity));
                 Check(panel.DesiredSize.Height <= 452, "Menu fits short screens");
-                scene.Children.Add(new Border { Width = 304, Height = 452, Child = panel,
+                panel.VerticalAlignment = VerticalAlignment.Center;
+                scene.Children.Add(new Border { Width = 340, Height = 468, Child = panel,
                     Background = Portrait.ColorBrush(dark ? "#151927" : "#f4f5fd") });
             }
-            Save(scene, 1224, 452, Path.Combine(output, "updates.png"));
+            Save(scene, 1296, 468, Path.Combine(output, "updates.png"));
         }
 
         private static void UpdateTests(string assets, string output)

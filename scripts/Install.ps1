@@ -192,6 +192,9 @@ function Assert-HajimiInstalled {
     $exe = [IO.Path]::GetFileName($binary)
     $command = '.\bin\' + $exe + ' --hook'
     Assert-HajimiTarget $binary
+    if ($launch['restart_policy'] -isnot [string] -or $launch['restart_policy'] -cne 'on-failure') {
+        throw '安装后的 sidecar.json 中 restart_policy 应为 on-failure。'
+    }
     if ($meta['name'] -cne $name -or $meta['version'] -cne $incoming.version -or
         $launch['command'] -cne ('../../bin/' + $exe) -or
         $launch['args'] -isnot [array] -or $launch['args'].Length -ne 0 -or
@@ -324,7 +327,9 @@ try {
     # Only the runtime files are installed. Local paths stay out of the source tree.
     $files = @('LICENSE','NOTICE','skills\hajimi\SKILL.md','scripts\Hajimi.ps1','scripts\Runtime.ps1',
         'assets\hajimi.png','assets\gemini.png','assets\quotes.json','assets\ToneDown.wav','assets\ToneUp.wav',
-        'assets\DuckDown.wav','assets\DuckUp.wav','src\app.manifest')
+        'assets\DuckDown.wav','assets\DuckUp.wav','assets\JellyPaw.wav','assets\PuddingMallet.wav',
+        'assets\Stardust.wav','assets\TwinBell.wav','assets\MagicSlide.wav','assets\AfternoonChord.wav',
+        'assets\CuriousMeow.wav','assets\SweetMeow.wav','src\app.manifest')
     $files += Get-ChildItem -LiteralPath (Join-Path $source 'src') -File -Filter '*.cs' | ForEach-Object { "src\$($_.Name)" }
     $plan = [ordered]@{}
     foreach ($relative in $files) {
