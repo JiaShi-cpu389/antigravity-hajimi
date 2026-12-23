@@ -617,8 +617,8 @@ namespace Hajimi
             var json = new JavaScriptSerializer();
             var lines = json.Deserialize<Dictionary<string, object>[]>(File.ReadAllText(quotes))
                 .Select(item => (string)item["text"]).ToArray();
-            Check(lines.Length == 42 && lines.Distinct().Count() == 42, "42 unique built-in quotes");
-            Check(lines.Contains("好基米...") && lines.Contains("氢王朝被\n新氦革命推翻了"), "Revised and retained quotes");
+            Check(lines.Length == 39 && lines.Distinct().Count() == 39, "39 unique built-in quotes");
+            Check(lines.Contains("好基米...") && lines.Contains("氢王朝被\n新氦革命推翻了喵！"), "Revised and retained quotes");
             CheckRounds(new QuoteBook(quotes), lines, 100);
             string single = Path.Combine(data, "single.json");
             foreach (int size in new[] { 1, 2, 6, 7 })
