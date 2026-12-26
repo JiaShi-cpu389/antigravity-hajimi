@@ -246,15 +246,28 @@ namespace Hajimi
             return button;
         }
 
-        private void Header(Action refresh)
+        private void Header(Action refresh, Action playStars)
         {
             var row = new DockPanel { Margin = new Thickness(6, 3, 3, 5) };
-            var badge = new Grid { Width = 40, Height = 40, Margin = new Thickness(0, 0, 10, 0) };
+            var badge = new Grid { Width = 40, Height = 40 };
             badge.Children.Add(new Ellipse { Fill = selected });
             avatar = new Ellipse { Fill = new ImageBrush(portrait.Cat.Source) };
             RenderOptions.SetBitmapScalingMode(avatar, BitmapScalingMode.HighQuality);
             badge.Children.Add(avatar);
-            row.Children.Add(badge);
+            badge.Children.Add(new Path {
+                Data = Geometry.Parse("M7 0 Q8 6 14 7 Q8 8 7 14 Q6 8 0 7 Q6 6 7 0 Z"),
+                Fill = Portrait.ColorBrush("#ffda83"), Stroke = accent, StrokeThickness = 1.3,
+                StrokeLineJoin = PenLineJoin.Round, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false
+            });
+            var game = Command("和哈基米接星星 · 20 秒", playStars);
+            game.Name = "StarGame";
+            game.ToolTip = game.Content;
+            game.Content = badge;
+            game.Width = game.Height = 40;
+            game.Padding = new Thickness(0);
+            game.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(game);
             var action = Command("刷新 Gemini 额度", refresh, true);
             var content = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 5, 0) };
             content.Children.Add(Icon(RefreshIcon, accent));
@@ -486,14 +499,14 @@ namespace Hajimi
 
         internal void Build(Preferences p, Action refresh, Action<int> skin, Action<int> size, Action<int> bubbleSize,
             Action<int> sound, Action<bool> reminders, Action<int> customize, Action reset, Action exit, Action clearCache,
-            Action updateOptions, string updateLabel, Action update, double workHeight = 0)
+            Action updateOptions, string updateLabel, Action update, double workHeight = 0, Action playStars = null)
         {
             expanded = null;
             rows.Children.Clear();
             scroll.ScrollToTop();
             // Use the host monitor's work area in logical pixels, including at high DPI.
             ((FrameworkElement)Child).MaxHeight = workHeight > 0 ? Math.Max(150, workHeight - 20) : SystemParameters.WorkArea.Height;
-            Header(refresh);
+            Header(refresh, playStars);
             Appearance(p, skin, size, bubbleSize);
             SoundPicker(p, sound, customize);
             var notify = Toggle("回复与提问提醒", p.Reminders, BellIcon);

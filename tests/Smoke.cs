@@ -715,6 +715,122 @@ namespace Hajimi
             Check(p.X == 1 && p.Y == 1 && !p.Mirrored, "Reset to bottom right clears mirroring");
         }
 
+        private static void StarChallenge(string file)
+        {
+            // One slow frame and many small frames must resolve the same crossings.
+            const double tick = 1.0 / 64;
+            double center = StarRound.Width / 2;
+            var slow = new StarRound(17);
+            var fast = new StarRound(17);
+            foreach (double invalid in new[] { 0.0, -1, double.NaN, double.PositiveInfinity })
+                slow.Step(invalid, 0, null);
+            Check(slow.Elapsed == 0 && slow.PlayerX == center && slow.Drops[0].X == center,
+                "Invalid or paused frames leave the opening star and player centered");
+            slow.Step(25, center, null);
+            for (int i = 0; i < 20 * 64; i++) fast.Step(tick, center, null);
+            Check(slow.Finished && fast.Finished && slow.Elapsed == 20 && fast.Elapsed == 20 &&
+                slow.Caught + slow.Missed == 30 && slow.Caught > 0 && slow.Missed > 0,
+                "Resolve every star exactly once over twenty seconds");
+            Check(slow.Caught == fast.Caught && slow.Score == fast.Score &&
+                slow.BestCombo == fast.BestCombo && slow.Missed == fast.Missed,
+                "Frame rate does not change scoring for the same input");
+            slow.Step(1, 0, (x, gold, points) => { throw new InvalidOperationException("Late catch"); });
+            Check(slow.Elapsed == 20 && slow.Score == fast.Score && slow.PlayerX == center,
+                "Finished rounds ignore input");
+
+            var edge = new StarRound(5);
+            edge.Step(1, -100, null);
+            Check(edge.PlayerX == StarRound.Radius, "Clamp player at left edge");
+            edge.Step(1, StarRound.Width + 100, null);
+            Check(edge.PlayerX == StarRound.Width - StarRound.Radius, "Clamp player at right edge");
+            var hit = new StarRound(5);
+            var missEdge = new StarRound(5);
+            hit.Step(hit.Drops[0].Arrival, center + StarRound.Radius, null);
+            missEdge.Step(missEdge.Drops[0].Arrival, center + StarRound.Radius + 1, null);
+            Check(hit.Caught == 1 && missEdge.Missed == 1, "Catch on the rim but not a pixel beyond");
+
+            // Track each approaching star, then try the same run with a deliberate miss.
+            foreach (bool miss in new[] { false, true })
+            {
+                var round = new StarRound(42);
+                int catches = 0, golden = 0, score = 0;
+                bool correct = true;
+                Action<double, bool, int> record = (x, gold, points) => {
+                    catches++;
+                    if (gold) golden++;
+                    int expected = (gold ? 3 : 1) + (catches % 5 == 0 ? 2 : 0);
+                    score += expected;
+                    correct &= points == expected && round.Score == score && round.Combo == catches &&
+                        Math.Abs(x - round.PlayerX) <= StarRound.Radius;
+                };
+                for (int i = 0; i < 20 * 64 && round.Missed == 0; i++)
+                {
+                    double target = round.Drops.Count == 0 ? center : round.Drops[0].X;
+                    if (miss && catches == 5) target = target < center ? StarRound.Width : 0;
+                    round.Step(tick, target, record);
+                }
+                Check(correct && catches == round.Caught && score == round.Score,
+                    "Catch events include base, gold and five-in-a-row points exactly once");
+                if (miss)
+                    Check(round.Caught == 5 && round.Missed == 1 && round.Combo == 0 && round.BestCombo == 5,
+                        "Missing a star breaks the streak but preserves the best combo and points");
+                else
+                    Check(round.Finished && round.Caught == 30 && golden == 4 &&
+                        round.Score == 50 && round.Score == StarRound.MaxScore,
+                        "Following the closest star can achieve a perfect score");
+            }
+
+            foreach (int invalid in new[] { -1, StarRound.MaxScore + 1 })
+            {
+                File.WriteAllText(file, "{\"Sound\":0,\"StarBest\":" + invalid + "}");
+                var legacy = Preferences.Read(file);
+                Check(legacy.StarBest == 0 && legacy.Sound == 0, "Invalid scores do not reset other preferences");
+            }
+            var prefs = Preferences.Read(file);
+            prefs.RecordStars(27, file);
+            prefs.RecordStars(12, file);
+            prefs.RecordStars(StarRound.MaxScore + 1, file);
+            var saved = Preferences.Read(file);
+            Check(prefs.StarBest == 27 && saved.StarBest == 27 && saved.Sound == 0,
+                "Only the highest score survives restart, with mute preserved");
+        }
+
+        private static void StarBoardControls(string assets)
+        {
+            int saved = 0;
+            var cues = new List<StarCue>();
+            var board = new StarBoard(new Portrait(assets, false).Cat.Source, 0, score => saved += score, cues.Add);
+            Check(Sounds.Get((int)StarCue.Sparkle).Down == "Stardust.wav" &&
+                Sounds.Get((int)StarCue.Gold).Down == "TwinBell.wav" &&
+                Sounds.Get((int)StarCue.Finish).Down == "AfternoonChord.wav", "Star effects reuse the expected WAVs");
+            Check(board.Hit(new Point(216, 462)) == StarBoard.Control.Play &&
+                board.Hit(new Point(400, 31)) == StarBoard.Control.Close, "Start and close controls on the cover");
+            board.Start();
+            var first = board.Round;
+            board.Advance(1, 216);
+            Check(board.Hit(new Point(354, 31)) == StarBoard.Control.Play &&
+                board.Hit(new Point(216, 462)) == StarBoard.Control.None, "Pause control replaces start");
+            board.Pause();
+            board.Advance(22, 216);
+            Check(first.Elapsed == 1 && !board.Playing && saved == 0, "Paused game ignores elapsed time");
+            Check(cues.Count == 0, "Opening and pausing before the first catch are quiet");
+            board.Start();
+            Check(board.Round == first && board.Playing, "Resume preserves the round");
+            for (int i = 0; i < 200 && board.Playing; ++i)
+                board.Advance(0.1, first.Drops.Count == 0 ? first.PlayerX : first.Drops[0].X);
+            Check(first.Finished && !board.Playing && saved == StarRound.MaxScore, "Save a perfect score");
+            Check(cues.Count == 31 && cues.Count(c => c == StarCue.Sparkle) == 26 &&
+                cues.Count(c => c == StarCue.Gold) == 4 && cues.Last() == StarCue.Finish,
+                "One cue per catch, followed by a single finish chord");
+            cues.Clear();
+            board.Start();
+            board.Advance(20, 216);
+            board.Advance(1, 216);
+            Check(cues.Count == board.Round.Caught + 1 && cues.Count(c => c == StarCue.Finish) == 1 &&
+                cues.Last() == StarCue.Finish, "Misses are silent and replay finishes once even without a new record");
+            Check(board.Round != first && !board.Playing && saved == StarRound.MaxScore, "Replay preserves the record");
+        }
+
         private static void State(string assets, string data)
         {
             string file = Path.Combine(data, "test-settings.json");
@@ -722,6 +838,7 @@ namespace Hajimi
             Check(new Preferences().Sound == 2, "New installations default to the tone");
             File.WriteAllText(file, "{\"Sound\":1,\"CustomSound\":\"tap.wav\",\"Skin\":1}");
             var migrated = Preferences.Read(file);
+            Check(migrated.StarBest == 0, "Existing users start without a star record");
             Check(migrated.AutoCheckUpdates && migrated.SilentUpdates, "Existing installations default to silent updates");
             Check(migrated.Sound == 2 && migrated.CustomSound == "tap.wav" && migrated.Skin == 1,
                 "Retired sound falls back to the tone without changing other preferences");
@@ -752,6 +869,7 @@ namespace Hajimi
             File.WriteAllText(file, "{\"Size\":99,\"X\":-1}");
             Check(Preferences.Read(file).Size == 1, "Invalid preferences");
             DragPosition(assets, file);
+            StarChallenge(file);
             File.Delete(file);
             Check(Bounds.Snap(0.07, 1600, 300) == 0 && Bounds.Snap(0.93, 1600, 300) == 1, "Edge anchors");
             Check(Bounds.Snap(0.42, 1600, 300) == 0.42, "Free movement");
@@ -947,12 +1065,14 @@ namespace Hajimi
                 portrait.Mirror(left);
                 portrait.ShowText("哈基米", false);
                 var view = new Viewbox { Child = portrait };
+                var copy = portrait.Bubble.Children.OfType<StackPanel>().Single();
+                Func<string> text = () => ((TextBlock)copy.Children.OfType<Viewbox>().Single().Child).Text;
                 foreach (int size in new[] { 246, 308, 376 })
                 {
                     view.Measure(new Size(size, size));
                     view.Arrange(new Rect(0, 0, size, size));
                     view.UpdateLayout();
-                    Func<int, int, bool> hit = (x, y) => {
+                    Func<int, int, DependencyObject> sourceAt = (x, y) => {
                         double scale = (double)size / Portrait.Edge;
                         var p = new Point((left ? Portrait.Edge - x : x) * scale, y * scale);
                         // The offline view has no presentation source. Test the visible
@@ -966,12 +1086,38 @@ namespace Hajimi
                             element = result.VisualHit;
                             return HitTestResultBehavior.Stop;
                         }, new PointHitTestParameters(p));
+                        return element;
+                    };
+                    Func<int, int, bool> hit = (x, y) => {
+                        var element = sourceAt(x, y);
                         return element != null && (element == portrait.Bubble || portrait.Bubble.IsAncestorOf(element));
                     };
                     Check(hit(384, 250) && hit(126, 81), "Bubble body and ear are clickable");
                     Check(hit(264, 525) && hit(356, 602), "Star and pearl are clickable");
                     Check(!hit(384, 15) && !hit(310, 566) && !hit(620, 480), "Empty space stays clear");
+                    Check(!portrait.TryCatchStar(sourceAt(384, 250)) && !portrait.TryCatchStar(sourceAt(126, 81))
+                        && !portrait.TryCatchStar(sourceAt(356, 602)) && text() == "哈基米",
+                        "Body, ear and pearl keep the ordinary quote action");
+                    var star = sourceAt(264, 525);
+                    Check(portrait.TryCatchStar(star) && text().Contains("找到") &&
+                        portrait.TryCatchStar(sourceAt(244, 524)) && text().Contains("不扣额度") &&
+                        portrait.TryCatchStar(sourceAt(264, 503)) && text().Contains("头像"),
+                        "Star center and arms cycle the three hints, even with animations disabled");
+                    var flights = portrait.Children.OfType<StarFlight>().ToList();
+                    Check(flights.Count == (SystemParameters.ClientAreaAnimation ? 1 : 0) &&
+                        flights.All(f => !f.IsHitTestVisible), "Rapid catches keep at most one click-through flight");
+                    portrait.Dismiss();
+                    Check(!portrait.TryCatchStar(star) && !portrait.Children.OfType<StarFlight>().Any(),
+                        "Closing the bubble cancels the flight and rejects stale hits");
+                    portrait.ShowText("哈基米", false);
                 }
+                var mark = ((Canvas)portrait.Bubble.Children[0]).Children[1] as System.Windows.Shapes.Path;
+                portrait.AwardStar(StarRound.MaxScore - 1);
+                Check(mark != null && mark.Fill != StarArt.Gold, "Only a perfect score unlocks the gold star");
+                portrait.AwardStar(StarRound.MaxScore);
+                Check(mark.Fill == StarArt.Gold && portrait.TryCatchStar(mark) && text().Contains("金星"),
+                    "The perfect score changes the actual bubble and unlocks its line");
+                portrait.Dismiss();
             }
         }
 
@@ -1094,6 +1240,7 @@ namespace Hajimi
                 Relocation(assets, output);
                 Skins(assets, output);
                 BubbleHits(assets);
+                StarBoardControls(assets);
                 Scales(assets, output);
                 Render(assets, output);
                 Console.WriteLine("PASS: " + passed + " checks, five WPF previews.");

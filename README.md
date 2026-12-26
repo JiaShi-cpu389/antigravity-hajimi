@@ -4,7 +4,7 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.5 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.5/antigravity-hajimi-1.2.5.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.6 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.6/antigravity-hajimi-1.2.6.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -82,7 +82,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | 操作 | 效果 |
 | --- | --- |
 | 左键点哈基米 | 查看 Gemini 剩余额度及本地重置时间 |
-| 点气泡 | 有提醒时关闭提醒。平时从 39 句内置台词和个人台词中随机抽一句，每轮每句出现一次，换轮时避开最近 5 句 |
+| 点气泡正文 | 有提醒时关闭提醒。平时从 39 句内置台词和个人台词中随机抽一句，每轮每句出现一次，换轮时避开最近 5 句 |
 | 拖动哈基米 | 靠边自动吸附，吸附到左边时镜像，右边时恢复。拖到中间会保留原朝向，重启后记住位置和朝向 |
 | 右键 | 刷新或清除额度缓存、调节角色和气泡大小、开关提醒、切换形象和音效、管理自定义内容、复位或退出 |
 
@@ -90,9 +90,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 
 ![哈基米右键菜单，从左到右依次为收起状态、点击音效和形象与大小](docs/menu.png)
 
+> 气泡下面的四角星藏着一个小彩蛋，试着点三次。想直接玩「接星星」，可以在右键菜单里点哈基米的头像。移动鼠标或按左右方向键接星星，空格暂停或继续，切换窗口会自动暂停。每局 20 秒，最高分只保存在本机。
+
 ### 点击音效
 
-右键展开「点击音效」，点名称即可试听并使用，菜单会保持展开。再点一次可重听。选择「静音」关闭音效，点「＋ 自定义」可导入自己的声音。
+右键展开「点击音效」，点名称即可试听并使用，菜单会保持展开。再点一次可重听。选择「静音」可同时关闭角色和彩蛋音效，点「＋ 自定义」可导入自己的点击音效。
+
+彩蛋复用三款内置音效。点气泡尾星和接住普通星时播放「星砂轻触」，金星播放「双星铃」，结算播放「午后和弦」。切换角色点击音效不会改变这组声音。
 
 - **按下、松开各响一次**　嘀嘟（默认）、鸭鸭。
 - **只在按下时响一次**　软糖猫爪、布丁木琴、星砂轻触、双星铃、魔法滑音、午后和弦、歪头喵、撒娇喵。
@@ -154,7 +158,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
-- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 记录位置、朝向、形象、大小、音效、提醒和更新偏好。`update-state.json` 记录版本检查时间、候选版本、包大小、摘要和提醒、安装状态。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
+- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 记录位置、朝向、形象、大小、音效、提醒、更新偏好和接星星的最高分。`update-state.json` 记录版本检查时间、候选版本、包大小、摘要和提醒、安装状态。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
 
 ### 额度查询走哪条网络
 

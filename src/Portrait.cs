@@ -49,7 +49,11 @@ namespace Hajimi
         private double skinSize = Art;
         private readonly Brush ink, body, sub, surface, track, lavender;
         private readonly Canvas card = new Canvas { Width = Edge, Height = 465 };
-        private readonly UIElement sparkle, pearl;
+        private readonly System.Windows.Shapes.Path sparkle;
+        private readonly UIElement pearl;
+        private bool golden;
+        private StarFlight flight;
+        private int wishes;
         private readonly FontFamily font = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI");
         private bool mirrored;
         internal bool Dark { get; private set; }
@@ -94,6 +98,8 @@ namespace Hajimi
             card.Children.Add(Draw(Geometry.Parse(InnerEars),
                 ColorBrush(dark ? "#b395c8" : "#ffc0d6"), null, 0));
             sparkle = Draw(Geometry.Parse(Star), surface, lavender, 14);
+            sparkle.MouseEnter += delegate { sparkle.Fill = golden ? Brushes.White : StarArt.Gold; };
+            sparkle.MouseLeave += delegate { sparkle.Fill = golden ? StarArt.Gold : surface; };
             pearl = Draw(new EllipseGeometry(new Point(PearlX, PearlY), 19, 19), surface, lavender, 13);
             outline.Children.Add(card);
             outline.Children.Add(sparkle);
@@ -145,6 +151,7 @@ namespace Hajimi
 
         internal void Resize(int characterPercent, int bubblePercent)
         {
+            CancelFlight();
             character = characterPercent / 100.0;
             double bubble = bubblePercent / 100.0;
             // Keep the tail just outside the portrait and reserve the entire
@@ -180,7 +187,7 @@ namespace Hajimi
             return false;
         }
 
-        private static UIElement Draw(Geometry shape, Brush fill, Brush border, double thickness)
+        private static System.Windows.Shapes.Path Draw(Geometry shape, Brush fill, Brush border, double thickness)
         {
             shape.Freeze();
             return new System.Windows.Shapes.Path {
@@ -191,6 +198,7 @@ namespace Hajimi
 
         internal void Mirror(bool left)
         {
+            CancelFlight();
             mirrored = left;
             SetLeft(Cat, left ? 0 : Width - Cat.Width);
             SetLeft(Bubble, left ? Width - Edge * bubbleSize.ScaleX : 0);
@@ -204,6 +212,42 @@ namespace Hajimi
         }
 
         internal bool IsLeft { get { return mirrored; } }
+
+        internal void AwardStar(int best)
+        {
+            if (best != StarRound.MaxScore || golden) return;
+            golden = true;
+            sparkle.Fill = StarArt.Gold;
+            sparkle.Stroke = ColorBrush(Dark ? "#fff1ba" : "#e59643");
+            wishes = 0;
+        }
+
+        // Only the little star in the tail is a shortcut. Clicking the rest
+        // of the bubble still draws a normal quote from the user's deck.
+        internal bool TryCatchStar(object source)
+        {
+            if (source != sparkle || Bubble.Visibility != Visibility.Visible) return false;
+            string line = wishes == 0 ? (golden ? "一颗都没漏！\n金星归你喵！" : "咦？你找到\n我的小星星啦！") :
+                wishes == 1 ? "送你一颗，\n不扣额度喵！" : "右键打开菜单，\n再戳戳我的头像！";
+            wishes = (wishes + 1) % 3;
+            ShowText(line, false);
+            if (!SystemParameters.ClientAreaAnimation) return true;
+            var origin = outline.TranslatePoint(new Point(264, 524), this);
+            var pin = Cat.TranslatePoint(new Point(Cat.Width * 0.734, Cat.Height * 0.33), this);
+            var next = new StarFlight(origin, pin, Math.Min(Cat.Width, Cat.Height) * 0.104) {
+                Width = Width, Height = Height
+            };
+            flight = next;
+            Children.Add(next);
+            next.Play(delegate { if (flight == next) CancelFlight(); });
+            return true;
+        }
+
+        private void CancelFlight()
+        {
+            if (flight != null) Children.Remove(flight);
+            flight = null;
+        }
 
         internal void Press(bool down)
         {
@@ -329,6 +373,7 @@ namespace Hajimi
 
         private void Reveal(bool animate)
         {
+            CancelFlight();
             copy.Measure(new Size(copy.Width, double.PositiveInfinity));
             SetTop(copy, TextY - copy.DesiredSize.Height / 2);
             Bubble.Visibility = Visibility.Visible;
@@ -356,6 +401,7 @@ namespace Hajimi
 
         internal void Dismiss()
         {
+            CancelFlight();
             Bubble.Visibility = Visibility.Hidden;
             copy.Children.Clear();
         }

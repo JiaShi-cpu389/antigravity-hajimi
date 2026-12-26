@@ -73,6 +73,7 @@ namespace Hajimi
         public bool SilentUpdates = true;
         public int Sound = Sounds.Default;
         public int Skin = 0;
+        public int StarBest;
         public string CustomSkin;
         public string CustomSound;
         // Position in the available client area. 0 and 1 stay attached to edges.
@@ -99,12 +100,20 @@ namespace Hajimi
                 {
                     if (p.Skin != 1) p.Skin = 0;
                     p.Sound = Sounds.Get(p.Sound).Id;
+                    if (p.StarBest < 0 || p.StarBest > StarRound.MaxScore) p.StarBest = 0;
                     p.SetPosition(p.X, p.Y); // Older settings have no mirror flag.
                     return p;
                 }
             }
             catch (Exception) { }
             return new Preferences();
+        }
+
+        internal void RecordStars(int score, string path)
+        {
+            if (score <= StarBest || score > StarRound.MaxScore) return;
+            StarBest = score;
+            Write(path);
         }
 
         internal void Write(string path)
@@ -200,6 +209,9 @@ namespace Hajimi
         }
     }
 
+    // Reuse the IDs of the three built-in, single-shot clips.
+    internal enum StarCue { Sparkle = 6, Gold = 7, Finish = 9 }
+
     // Reuse decoded media. Each overlapping click has its own playback position.
     internal sealed class VoiceBank : IDisposable
     {
@@ -255,6 +267,7 @@ namespace Hajimi
         internal int Generation { get; private set; }
         private Clip down, up;
         private Sounds.Effect active;
+        private readonly Dictionary<StarCue, Clip> starClips = new Dictionary<StarCue, Clip>();
 
         internal VoiceBank(string assets, Action<string> onCustomError = null)
         {
@@ -295,6 +308,7 @@ namespace Hajimi
         // holds the previous file. Reload on Show, never on individual clicks.
         internal void ReloadBuiltIn()
         {
+            ReleaseStars();
             if (active == null || active.Down == null) return;
             var effect = active;
             Dispose();
@@ -307,9 +321,30 @@ namespace Hajimi
             if (clip != null) clip.Play();
         }
 
+        internal void PlayStar(StarCue cue)
+        {
+            if (down == null) return; // Muted or closed. Never replace the selected click sound.
+            var effect = Sounds.Get((int)cue);
+            if (active == effect) { down.Play(); return; }
+            Clip clip;
+            if (!starClips.TryGetValue(cue, out clip))
+            {
+                clip = new Clip(Path.Combine(assets, effect.Down));
+                starClips.Add(cue, clip);
+            }
+            clip.Play();
+        }
+
+        internal void ReleaseStars()
+        {
+            foreach (var clip in starClips.Values) clip.Close();
+            starClips.Clear();
+        }
+
         public void Dispose()
         {
             Generation++;
+            ReleaseStars();
             active = null;
             if (down != null) down.Close();
             if (up != null) up.Close();

@@ -33,6 +33,7 @@ namespace Hajimi
         private bool updateBubble, confirming;
         private string updateMessage;
         private PersonalWindow manager;
+        private StarWindow game;
         private Bounds frame;
         private int widthPx, heightPx;
         private long nextCheck, dismissAt, lastSeen, saveAt;
@@ -56,6 +57,7 @@ namespace Hajimi
             personal = new Personal(data);
             quotes = new QuoteBook(Path.Combine(assets, "quotes.json"), personal);
             portrait = new Portrait(assets, Portrait.DarkTheme(), prefs.Skin);
+            portrait.AwardStar(prefs.StarBest);
             portrait.Resize(prefs.CharacterPercent, prefs.BubblePercent);
             prefs.Skin = portrait.Skin;
             if (!string.IsNullOrEmpty(prefs.CustomSkin))
@@ -86,6 +88,13 @@ namespace Hajimi
                 e.Handled = true;
                 if (updateBubble) { Dismiss(); StartUpdate(true); return; }
                 if (notifying) { Dismiss(); return; }
+                if (portrait.TryCatchStar(e.OriginalSource))
+                {
+                    LeaveQuota();
+                    voice.PlayStar(StarCue.Sparkle);
+                    dismissAt = clock.ElapsedMilliseconds + 6000;
+                    return;
+                }
                 Say(quotes.Next());
             };
             MouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) {
@@ -95,6 +104,7 @@ namespace Hajimi
             Closed += delegate {
                 timer.Stop();
                 options.IsOpen = false;
+                if (game != null) game.Close();
                 if (manager != null) manager.Close();
                 if (receiver != null) receiver.Dispose();
                 updates.Dispose();
@@ -141,7 +151,7 @@ namespace Hajimi
                     nextUpdate = clock.ElapsedMilliseconds + 2000;
                 },
                 updates.Button, updates.CanStart ? (Action)(() => StartUpdate(true)) : null,
-                area.Dpi > 0 ? area.H / area.Scale : 0);
+                area.Dpi > 0 ? area.H / area.Scale : 0, PlayStars);
             options.IsOpen = true;
         }
 
@@ -180,7 +190,7 @@ namespace Hajimi
 
         private void CheckUpdates(long now)
         {
-            if (confirming || pressed || options.IsOpen || manager != null || notifying || notices.Count != 0 ||
+            if (confirming || pressed || options.IsOpen || manager != null || game != null || notifying || notices.Count != 0 ||
                 quota.InFlight || saveAt != 0) return;
             if (updateMessage != null)
             {
@@ -226,6 +236,22 @@ namespace Hajimi
             portrait.ShowReminder(message, true);
             notifying = true;
             dismissAt = clock.ElapsedMilliseconds + (message.EndsWith(Reminder.QuestionText, StringComparison.Ordinal) ? 9000 : 6500);
+        }
+
+        private void PlayStars()
+        {
+            if (game == null)
+            {
+                if (updates.Busy) { Say("更新结束后\n再来接星星喵"); return; }
+                game = new StarWindow(portrait.Cat.Source, prefs.StarBest, score => {
+                    prefs.RecordStars(score, file);
+                    portrait.AwardStar(prefs.StarBest);
+                }, voice.PlayStar);
+                game.Closed += delegate { game = null; voice.ReleaseStars(); };
+                game.Show();
+            }
+            if (game.WindowState == WindowState.Minimized) game.WindowState = WindowState.Normal;
+            game.Activate();
         }
 
         private void Manage(int page)
@@ -309,6 +335,8 @@ namespace Hajimi
             Bounds current;
             bool wasBackground = background;
             background = !host.TryGetFrame(out current);
+            // The game shares our process. Hide the topmost pet while playing.
+            if (game != null && game.IsActive) background = true;
             if (background)
             {
                 if (notifying)

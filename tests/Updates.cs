@@ -386,16 +386,22 @@ namespace Hajimi
                     Background = Portrait.ColorBrush(dark ? "#151927" : "#f4f5fd") });
                 var menu = new Options(art, dark);
                 var prefs = new Preferences { SilentUpdates = dark };
-                int writes = 0, actions = 0, previews = 0, page = -1;
+                int writes = 0, actions = 0, previews = 0, page = -1, games = 0;
                 Action<double> build = height => menu.Build(prefs, () => {}, i => prefs.Skin = i,
                     i => prefs.CharacterPercent = i, i => prefs.BubblePercent = i,
                     i => { prefs.CustomSound = null; prefs.Sound = i; previews++; },
                     flag => prefs.Reminders = flag, i => page = i, () => {}, () => {}, () => {},
-                    () => writes++, dark ? "手动更新" : "更新至 " + next.Tag, () => actions++, height);
+                    () => writes++, dark ? "手动更新" : "更新至 " + next.Tag, () => actions++, height, () => games++);
                 prefs.CustomSound = "test.wav";
                 build(360);
                 var panel = (Border)menu.Child;
                 Func<string, DependencyObject> find = name => LogicalTreeHelper.FindLogicalNode(panel, name);
+                var avatar = (Button)find("StarGame");
+                Check(avatar.IsEnabled && (string)avatar.ToolTip == "和哈基米接星星 · 20 秒",
+                    "The portrait offers the star game in either theme");
+                avatar.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(games == 1 && actions == 0 && writes == 0 && previews == 0 && page == -1,
+                    "Opening the star game leaves the other menu actions alone");
                 ((ToggleButton)find("Sounds")).IsChecked = true;
                 panel.Measure(new Size(320, 360));
                 panel.Arrange(new Rect(panel.DesiredSize));
