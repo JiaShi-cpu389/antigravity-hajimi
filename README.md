@@ -1,10 +1,12 @@
 # 哈基米额度挂件 · Antigravity（反重力）插件
 
-「哈基米额度挂件」是 [JiaShi-cpu389](https://github.com/JiaShi-cpu389) 为 **Windows 版 Antigravity（反重力）** 开发的社区插件。
+「哈基米额度挂件」是 [JiaShi-cpu389](https://github.com/JiaShi-cpu389) 为 **Antigravity（反重力）桌面端** 开发的社区插件。
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.6 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.6/antigravity-hajimi-1.2.6.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+> [Linux 分支](https://github.com/JiaShi-cpu389/antigravity-hajimi/tree/linux) 和 [macOS 分支](https://github.com/JiaShi-cpu389/antigravity-hajimi/tree/macos) **仍在测试阶段**。如需试用，请按对应分支的 README 安装。下方安装包和安装步骤仅适用于 Windows。
+
+**[下载 Windows 正式版 v1.2.6](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.6/antigravity-hajimi-1.2.6.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
