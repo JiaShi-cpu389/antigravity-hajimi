@@ -1,14 +1,12 @@
 ---
 name: hajimi
-description: 用户明确提到哈基米、想显示或关闭哈基米额度挂件、查看或刷新挂件上的 Gemini 额度时使用。仅支持 Windows。
+description: 用户明确要求唤回或退出哈基米额度挂件，或查看或刷新挂件上的 Gemini 额度时使用。
 ---
 
-以本技能文件所在目录为起点，在其上两级的插件根目录运行 `scripts/Hajimi.ps1`。请勿从用户当前项目查找同名脚本。
+请以这个技能文件上两级的插件根目录为工作目录。只调用已安装插件中的 `./bin/Hajimi`。
 
-根据用户意图，在插件根目录用 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\Hajimi.ps1 -Action <操作>` 执行一次。
+- 显示挂件用 `./bin/Hajimi --show`，让挂件重新读取并展示额度用 `./bin/Hajimi --refresh`。
+- 查看是否运行用 `./bin/Hajimi --status`，退出用 `./bin/Hajimi --exit`。
+- 仅当用户明确要求把额度返回到对话时用 `./bin/Hajimi --usage`。独立进程可能无法使用桌面端的会话，取决于用户的设置和备用 CLI 登录状态。
 
-- 显示、启动或唤回挂件用 `Show`，刷新并弹出额度用 `Refresh`。
-- 只问剩余多少额度时用 `Usage`，按返回的 Gemini 窗口、剩余量和本地重置时间回答。读取失败时报告原因。
-- 关闭挂件用 `Exit`。检查运行状态用 `Status`。
-
-挂件跟随 Antigravity 桌面窗口，切换到其他应用时收起。开启「回复与提问提醒」后，主会话完成回答或发起交互式提问时会短暂弹出。右键菜单可调整角色和气泡大小，或清除挂件内存中的额度缓存。
+若未运行，提示用户确认全局插件已启用并重启 Antigravity。不要读取或输出令牌、环境变量或会话内容。

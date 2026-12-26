@@ -1,0 +1,12 @@
+{
+  "hajimi-reminders": {
+    "PreToolUse": [
+      { "matcher": "^ask_question$", "hooks": [
+        { "type": "command", "command": "./bin/Hajimi --hook", "timeout": 3 }
+      ] }
+    ],
+    "Stop": [
+      { "type": "command", "command": "./bin/Hajimi --hook", "timeout": 3 }
+    ]
+  }
+}

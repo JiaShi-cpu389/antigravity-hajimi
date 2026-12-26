@@ -3,7 +3,7 @@ local.json
 settings.json
 update-state.json
 config.json
-hooks.json
+
 credentials.json
 .env
 .env.*
@@ -34,3 +34,6 @@ obj/
 data/
 .DS_Store
 Thumbs.db
+.avalonia-build-tasks/
+__pycache__/
+*.tar.gz
