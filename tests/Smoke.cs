@@ -87,6 +87,17 @@ namespace Hajimi
             if (Environment.GetEnvironmentVariable(AppAddress) != null ||
                 Environment.GetEnvironmentVariable(AppSession) != null) return 7;
             string scenario = new DirectoryInfo(Environment.CurrentDirectory).Name;
+            if (scenario == "probe-large")
+            {
+                // More than either pipe's capacity, even after hitting the parser caps.
+                string block = new string('x', 8192);
+                for (int i = 0; i < 192; i++)
+                {
+                    Console.Out.Write(block);
+                    Console.Error.Write(block);
+                }
+                return 0;
+            }
             if (scenario == "probe-login-0" || scenario == "probe-login-1")
             {
                 Console.Write(LoginFailure);
@@ -151,6 +162,13 @@ namespace Hajimi
                 Environment.SetEnvironmentVariable("HTTPS_PROXY", "unrelated-shell");
                 probe = Quota.Query(typeof(Smoke).Assembly.Location, data, CancellationToken.None);
                 Check(probe.Error == null, "Child inherits Unicode settings but not private values or shell proxy");
+                string large = Directory.CreateDirectory(Path.Combine(data, "probe-large")).FullName;
+                using (var deadline = new CancellationTokenSource(6000))
+                {
+                    var oversized = Quota.Query(typeof(Smoke).Assembly.Location, large, deadline.Token);
+                    Check(oversized.Error == "额度数据过大" && !deadline.IsCancellationRequested,
+                        "Oversized stdout and stderr drain until the CLI exits");
+                }
                 Check(Environment.GetEnvironmentVariable(optOut) == "false", "Parent update preference is unchanged");
                 Check(Environment.GetEnvironmentVariable(unrelated) == "test-only", "No change to the parent environment");
                 using (var gate = new Mutex(true, Desktop.Channel(data, "Usage")))
@@ -362,12 +380,12 @@ namespace Hajimi
         {
             private readonly Queue<string> chunks;
             internal ChunkReader(params string[] parts) { chunks = new Queue<string>(parts); }
-            public override Task<int> ReadAsync(char[] buffer, int index, int count)
+            public override int Read(char[] buffer, int index, int count)
             {
-                if (chunks.Count == 0) return Task.FromResult(0);
+                if (chunks.Count == 0) return 0;
                 string part = chunks.Dequeue();
                 part.CopyTo(0, buffer, index, part.Length);
-                return Task.FromResult(part.Length);
+                return part.Length;
             }
         }
 
@@ -376,11 +394,11 @@ namespace Hajimi
             string json = Response("{\"window\":\"weekly\",\"remaining_fraction\":0.75}");
             int early = 0;
             var valid = Quota.ReadUsage(new ChunkReader(json.Substring(0, 12), json.Substring(12), "\r\n"),
-                q => { early++; Check(q.Limits[0].Remaining == "75%", "Complete preview"); }).Result;
+                q => { early++; Check(q.Limits[0].Remaining == "75%", "Complete preview"); });
             Check(early == 1 && valid.Error == null, "Chunked output is previewed once");
-            var invalid = Quota.ReadUsage(new ChunkReader("{", "bad}"), q => early++).Result;
+            var invalid = Quota.ReadUsage(new ChunkReader("{", "bad}"), q => early++);
             Check(early == 1 && invalid.Error != null, "No invalid preview");
-            var tail = Quota.ReadUsage(new ChunkReader(json, "invalid"), q => early++).Result;
+            var tail = Quota.ReadUsage(new ChunkReader(json, "invalid"), q => early++);
             Check(tail.Error != null, "Extra output cannot poison the cache");
             var cache = new QuotaCache();
             var now = DateTimeOffset.UtcNow;
@@ -404,14 +422,20 @@ namespace Hajimi
 
         private static void QuotaErrors()
         {
+            using (var diagnostic = new StringReader("login" + new string('x', 100000)))
+            {
+                string retained = Quota.ReadDiagnostics(diagnostic);
+                Check(retained.Length == 64 * 1024 && retained.StartsWith("login", StringComparison.Ordinal)
+                    && diagnostic.Peek() == -1, "Retain only a bounded diagnostic prefix and drain the rest");
+            }
             const string login = "请先运行 agy login";
             const string upgrade = "请升级 Antigravity CLI";
             string unknown = LoginFailure.Replace("not authenticated", "private-detail");
             var now = DateTimeOffset.UtcNow;
             int previews = 0;
-            var auth = Quota.ReadUsage(new ChunkReader(LoginFailure, "\r\n"), q => previews++).Result;
+            var auth = Quota.ReadUsage(new ChunkReader(LoginFailure, "\r\n"), q => previews++);
             var unsupported = Quota.ReadUsage(new ChunkReader(LoginFailure.Replace("not authenticated", "unknown command")),
-                q => previews++).Result;
+                q => previews++);
             Check(previews == 0, "Structured failures cannot be previewed");
             foreach (int code in new[] { 0, 1 })
             {
@@ -439,6 +463,42 @@ namespace Hajimi
             Check(Quota.ResolveCli(0, auth, "unknown command", now).Error == login, "Explicit stdout failure on zero exit");
         }
 
+        private static void QueuedRefresh()
+        {
+            var cache = new QuotaCache();
+            var now = DateTimeOffset.UtcNow;
+            Check(!cache.Merge(true), "An idle refresh starts immediately");
+            using (var ordinary = cache.Start())
+            {
+                Check(cache.Merge(false) && !cache.RefreshQueued, "Ordinary clicks share the pending read");
+                Check(cache.Merge(true) && cache.Merge(true) && cache.Merge(false), "Coalesce refresh clicks");
+                cache.Finish(ordinary, new Quota { Error = "transient" }, 100);
+                Check(cache.RefreshQueued && !cache.Reuse(true, 101, now),
+                    "A queued manual refresh bypasses even a failed ordinary read");
+            }
+            using (var forced = cache.Start())
+            {
+                Check(!cache.RefreshQueued && cache.Merge(true), "A follow-up consumes the queue");
+                cache.Finish(forced, new Quota { Observed = now }, 102, true);
+                Check(!cache.RefreshQueued && cache.Reuse(true, 103, now),
+                    "Clicks during a forced read cannot trigger another follow-up");
+            }
+            using (var ordinary = cache.Start())
+            {
+                cache.Merge(true);
+                cache.CancelQueuedRefresh();
+                cache.Finish(ordinary, new Quota(), 104);
+                Check(!cache.RefreshQueued, "Leaving a quota card discards the queued refresh");
+            }
+            using (var stale = cache.Start())
+            {
+                cache.Merge(true);
+                cache.Clear();
+                Check(!cache.RefreshQueued && !cache.Finish(stale, new Quota(), 105),
+                    "Clearing or closing cannot run a delayed refresh");
+            }
+        }
+
         private static void QuotaResetBoundary()
         {
             var now = new DateTimeOffset(2032, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -454,7 +514,7 @@ namespace Hajimi
                         .Replace("remaining_fraction", "remainingFraction")));
                     Check(app.Error == null && app.ResetPassed(now) == expired, "Desktop reset boundary");
                     int previews = 0;
-                    var read = Quota.ReadUsage(new ChunkReader(Response(buckets)), q => previews++, () => now).Result;
+                    var read = Quota.ReadUsage(new ChunkReader(Response(buckets)), q => previews++, () => now);
                     var result = Quota.ResolveCli(0, read, "", now);
                     Check(read.ResetPassed(now) == expired && previews == (expired ? 0 : 1), "Preview reset boundary");
                     Check(expired ? result.Error != null && result.Limits.Count == 0 : result.Error == null && result == read,
@@ -464,7 +524,7 @@ namespace Hajimi
             string json = Response(week + ",\"reset_time\":\"2032-01-01T00:00:01Z\"}");
             int early = 0;
             var pending = Quota.ReadUsage(new ChunkReader(json.Substring(0, 9), json.Substring(9), "\n"),
-                q => early++, () => now).Result;
+                q => early++, () => now);
             var final = Quota.ResolveCli(0, pending, "", now.AddSeconds(1));
             var cache = new QuotaCache();
             using (var request = cache.Start()) cache.Finish(request, final, 100);
@@ -474,6 +534,18 @@ namespace Hajimi
             using (var request = cache.Start()) cache.Finish(request, pending, 200);
             Check(cache.Value.Error == "额度已重置，请稍后重试" && cache.Value.Limits.Count == 0 &&
                 cache.RetryAt == 5200, "Drop a result which expired while waiting for the UI thread");
+            var card = Quota.Parse(json);
+            DateTimeOffset resetAt = DateTimeOffset.UtcNow.AddMinutes(1);
+            card.Limits[0].Reset = resetAt;
+            using (var request = cache.Start()) cache.Finish(request, card, 300);
+            Check(!cache.FinalCardReset(resetAt.AddTicks(-1)) && cache.FinalCardReset(resetAt) &&
+                cache.FinalCardReset(resetAt.AddMinutes(2)), "A displayed card cannot survive its reset even on hover");
+            using (var read = cache.Start())
+            {
+                Check(!cache.FinalCardReset(resetAt) && cache.WhileReading(resetAt) == null,
+                    "A reset during a new read drops only the preview, not the pending request");
+                cache.Clear();
+            }
         }
 
         private static void HostIdentity()
@@ -608,6 +680,41 @@ namespace Hajimi
                 "Unknown sound ID preserves the custom selection and unrelated settings");
         }
 
+        private static void DragPosition(string assets, string file)
+        {
+            File.WriteAllText(file, "{\"X\":0,\"Y\":0.5}");
+            var p = Preferences.Read(file);
+            Check(p.Mirrored, "Legacy left dock still faces inward");
+            var art = new Portrait(assets, false);
+            foreach (int dpi in new[] { 96, 144 })
+            foreach (var sizes in new[] { new[] { 100, 100 }, new[] { 60, 160 } })
+            foreach (bool left in new[] { true, false })
+            {
+                var frame = new Bounds { W = 1600 * dpi / 96, H = 900 * dpi / 96, Dpi = dpi };
+                art.Resize(sizes[0], sizes[1]);
+                double scale = frame.Fit(art.Width, art.Height);
+                int width = (int)Math.Round(art.Width * scale);
+                p.SetPosition(left ? 0 : 1, 0.5);
+                art.Mirror(p.Mirrored);
+                double travel = 400 * frame.Scale / (frame.W - width);
+                double x = left ? travel : 1 - travel;
+                double before = Math.Round(x * (frame.W - width)) + Canvas.GetLeft(art.Cat) * scale;
+                p.SetPosition(Bounds.Snap(x, frame.W, width), 0.5);
+                art.Mirror(p.Mirrored);
+                double after = Math.Round(p.X * (frame.W - width)) + Canvas.GetLeft(art.Cat) * scale;
+                Check(p.Mirrored == left && Math.Abs(after - before) < 0.01, "Free drop keeps cat under cursor");
+                p.Write(file);
+                p = Preferences.Read(file);
+                Check(p.Mirrored == left && Math.Abs(p.X - x) < 0.000001, "Free drop survives restart");
+                p.SetPosition(Bounds.Snap(left ? 0.99 : 0.01, frame.W, width), 0.5);
+                Check(p.Mirrored != left && p.X == (left ? 1 : 0), "Snap to opposite edge faces inward");
+            }
+            p.SetPosition(-0.1, 1.1);
+            Check(p.X == 0 && p.Y == 1 && p.Mirrored, "Clamp overshoot to bottom left");
+            p.SetPosition(1, 1);
+            Check(p.X == 1 && p.Y == 1 && !p.Mirrored, "Reset to bottom right clears mirroring");
+        }
+
         private static void State(string assets, string data)
         {
             string file = Path.Combine(data, "test-settings.json");
@@ -622,7 +729,7 @@ namespace Hajimi
             Check(Preferences.Read(file).Sound == 0, "Muted installations stay muted");
             File.WriteAllText(file, "{\"Size\":2,\"Sound\":3,\"X\":0.4,\"Y\":0}");
             var p = Preferences.Read(file);
-            Check(p.Skin == 0 && p.Size == 2 && p.Sound == 3 && p.X == 0.4 && p.Y == 0,
+            Check(p.Skin == 0 && p.Size == 2 && p.Sound == 3 && p.X == 0.4 && p.Y == 0 && !p.Mirrored,
                 "Upgrades default to the new portrait and preserve the old settings");
             p.Skin = 1;
             Check(p.CharacterPercent == 122 && p.BubblePercent == 122 && p.Reminders, "Legacy sizes preserved");
@@ -644,6 +751,7 @@ namespace Hajimi
             Check(p.Skin == 0 && p.Size == 2 && p.Sound == 3, "Unknown skin falls back without resetting the preferences");
             File.WriteAllText(file, "{\"Size\":99,\"X\":-1}");
             Check(Preferences.Read(file).Size == 1, "Invalid preferences");
+            DragPosition(assets, file);
             File.Delete(file);
             Check(Bounds.Snap(0.07, 1600, 300) == 0 && Bounds.Snap(0.93, 1600, 300) == 1, "Edge anchors");
             Check(Bounds.Snap(0.42, 1600, 300) == 0.42, "Free movement");
@@ -975,6 +1083,7 @@ namespace Hajimi
                 CancelDesktopRead(output);
                 QuotaPreview();
                 QuotaErrors();
+                QueuedRefresh();
                 QuotaResetBoundary();
                 HostIdentity();
                 Notifications(output);

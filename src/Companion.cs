@@ -78,6 +78,16 @@ namespace Hajimi
         // Position in the available client area. 0 and 1 stay attached to edges.
         public double X = 1;
         public double Y = 1;
+        public bool Mirrored;
+
+        // The transparent space for the bubble switches sides with the cat.
+        // Keep the current orientation on free drops, flip only at an edge.
+        internal void SetPosition(double x, double y)
+        {
+            X = Bounds.Clamp(x);
+            Y = Bounds.Clamp(y);
+            if (X == 0 || X == 1) Mirrored = X == 0;
+        }
 
         internal static Preferences Read(string path)
         {
@@ -89,6 +99,7 @@ namespace Hajimi
                 {
                     if (p.Skin != 1) p.Skin = 0;
                     p.Sound = Sounds.Get(p.Sound).Id;
+                    p.SetPosition(p.X, p.Y); // Older settings have no mirror flag.
                     return p;
                 }
             }
@@ -241,7 +252,7 @@ namespace Hajimi
 
         private readonly string assets;
         private readonly Action<string> onCustomError;
-        private int generation;
+        internal int Generation { get; private set; }
         private Clip down, up;
         private Sounds.Effect active;
 
@@ -259,10 +270,10 @@ namespace Hajimi
             Dispose();
             if (effect == null)
             {
-                int selected = generation;
+                int selected = Generation;
                 Action failure = delegate {
                     // A previous selection or another overlapping voice may fail late.
-                    if (generation != selected) return;
+                    if (Generation != selected) return;
                     Dispose();
                     if (onCustomError != null) onCustomError("无法播放自定义音效，请检查文件或更换格式。");
                 };
@@ -270,9 +281,24 @@ namespace Hajimi
                 catch (Exception) { failure(); }
                 return;
             }
+            OpenBuiltIn(effect);
+        }
+
+        private void OpenBuiltIn(Sounds.Effect effect)
+        {
             if (effect.Down != null) down = new Clip(Path.Combine(assets, effect.Down));
             if (effect.Up != null) up = new Clip(Path.Combine(assets, effect.Up));
             active = effect;
+        }
+
+        // A same-version reinstall can replace a WAV while MediaPlayer still
+        // holds the previous file. Reload on Show, never on individual clicks.
+        internal void ReloadBuiltIn()
+        {
+            if (active == null || active.Down == null) return;
+            var effect = active;
+            Dispose();
+            OpenBuiltIn(effect);
         }
 
         internal void Play(bool press)
@@ -283,7 +309,7 @@ namespace Hajimi
 
         public void Dispose()
         {
-            generation++;
+            Generation++;
             active = null;
             if (down != null) down.Close();
             if (up != null) up.Close();

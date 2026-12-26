@@ -93,8 +93,40 @@ namespace Hajimi
             Check(!new UpdateSchedule(path).Due(DateTime.UtcNow), "Damaged state does not loop");
         }
 
+        private static void RepackedRelease(string output, ReleaseInfo next)
+        {
+            // The first lookup saw the original ZIP. Same tag, new bytes at confirmation.
+            var fresh = ReleaseInfo.Create(next.Tag, next.Bytes + 1, "sha256:" + new string('c', 64));
+            var prefs = new Preferences { SilentUpdates = false };
+            foreach (var replacement in new[] { fresh, null })
+            {
+                string data = UpdateDirectory(output);
+                var previous = new UpdateSchedule(data);
+                Check(previous.Begin(true, DateTime.UtcNow), "Seed initial release");
+                previous.Remember(next);
+                int checks = 0, prompts = 0, installs = 0;
+                using (var app = new Updates(data, prefs, true, token => { checks++; return replacement; },
+                    (item, token, start) => {
+                        if (item.Digest != fresh.Digest || item.Bytes != fresh.Bytes) throw new InvalidDataException();
+                        start();
+                        installs++;
+                    }))
+                {
+                    Check(app.TakeBubble() == next.Tag, "Show the initial offer from disk");
+                    app.Run(true, item => { prompts++; return item == fresh; }).Wait();
+                    int expected = replacement == null ? 0 : 1;
+                    Check(checks == 1 && prompts == expected && installs == expected,
+                        "Use new metadata before confirming, never download a withdrawn release");
+                }
+                var saved = new UpdateSchedule(data);
+                Check(!saved.CanInstallSilently && (replacement == null ? saved.Offer == null :
+                    saved.Offer != null && saved.Offer.Digest == fresh.Digest), "Discard stale metadata across restarts");
+            }
+        }
+
         private static void UpdateModes(string output, ReleaseInfo next)
         {
+            RepackedRelease(output, next);
             int checks = 0, installs = 0, confirmations = 0;
             Func<CancellationToken, ReleaseInfo> find = token => { checks++; return next; };
             Action<ReleaseInfo, CancellationToken, Action> install = (item, token, start) => { start(); installs++; };
@@ -115,23 +147,23 @@ namespace Hajimi
                 Check(checks == 2 && installs == 1 && app.TakeBubble() == next.Tag &&
                     app.TakeBubble() == null, "Notify mode waits for user");
                 app.Run(true, decline).Wait();
-                Check(checks == 2 && installs == 1 && confirmations == 1, "Decline triggers no download");
+                Check(checks == 3 && installs == 1 && confirmations == 1, "Decline triggers no download");
             }
             p.SilentUpdates = true;
             using (var app = new Updates(folder, p, true, find, install))
             {
                 app.Run(false, decline).Wait();
-                Check(installs == 1 && checks == 2, "No immediate automatic retry after cancel");
+                Check(installs == 1 && checks == 3, "No immediate automatic retry after cancel");
                 app.Run(true, item => true).Wait();
-                Check(installs == 2 && checks == 2, "Reopen cached offer from menu");
+                Check(installs == 2 && checks == 4, "Refresh the offer from the menu");
             }
             p.AutoCheckUpdates = false;
             using (var app = new Updates(UpdateDirectory(output), p, true, find, install))
             {
                 app.Run(false, decline).Wait();
-                Check(checks == 2 && installs == 2 && app.TakeBubble() == null, "No background traffic when disabled");
+                Check(checks == 4 && installs == 2 && app.TakeBubble() == null, "No background traffic when disabled");
                 app.Run(true, item => { confirmations++; return true; }).Wait();
-                Check(checks == 3 && installs == 3 && confirmations == 2, "Manual check and update while disabled");
+                Check(checks == 5 && installs == 3 && confirmations == 2, "Manual check and update while disabled");
             }
             p.AutoCheckUpdates = true;
             folder = UpdateDirectory(output);
@@ -139,17 +171,17 @@ namespace Hajimi
             {
                 app.Run(false, decline).Wait();
                 app.Run(false, decline).Wait();
-                Check(checks == 4 && installs == 3 && app.Message == null, "Offline attempts also consume the daily slot");
+                Check(checks == 6 && installs == 3 && app.Message == null, "Offline attempts also consume the daily slot");
             }
             using (var app = new Updates(folder, p, true, find, install))
             {
                 app.Run(false, decline).Wait();
-                Check(checks == 4, "No auto retry after restarting offline");
+                Check(checks == 6, "No auto retry after restarting offline");
             }
             using (var app = new Updates(UpdateDirectory(output), p, false, find, install))
             {
                 app.Run(false, decline).Wait();
-                Check(checks == 4, "No update of source checkout");
+                Check(checks == 6, "No update of source checkout");
             }
             foreach (bool downloading in new[] { false, true })
             using (var started = new ManualResetEventSlim())
@@ -216,13 +248,13 @@ namespace Hajimi
             Func<ReleaseInfo, bool> decline = offer => { prompts++; return false; };
             // An existing updater remembers its eligibility. The installer must still
             // reject A if the manifest has changed since the updater was created.
-            using (var hot = new Updates(root, data, prefs))
+            using (var hot = new Updates(root, data, prefs, token => next))
             {
                 write(next.Number);
                 Check(UpdatePackage.Matches(root, next.Number) && UpdatePackage.ConfigDirectory(root) == null,
                     "A cannot take over B just because the manifest matches B");
                 hot.Run(true, decline).Wait();
-                Check(prompts == 1 && hot.CanStart, "Existing A can still show its cached offer");
+                Check(prompts == 1 && hot.CanStart, "Existing A can still show an offer");
                 RejectedUpdate(() => UpdatePackage.Install(root, next, new CancellationToken(true), () => { }),
                     "Reject stale A before fetching a signature");
                 using (var empty = new MemoryStream())
@@ -230,7 +262,7 @@ namespace Hajimi
                         CancellationToken.None, () => { }), "Recheck stale A before package verification");
             }
 
-            using (var cold = new Updates(root, data, prefs))
+            using (var cold = new Updates(root, data, prefs, token => next))
             {
                 Check(cold.Button == "手动更新", "Ineligible installation must not advertise a cached offer");
                 cold.Run(false, decline).Wait();
@@ -242,10 +274,10 @@ namespace Hajimi
                 cold.Run(true, decline).Wait();
                 Check(prompts == 1, "A rejected at startup needs a restart after external repair");
             }
-            using (var repaired = new Updates(root, data, prefs))
+            using (var repaired = new Updates(root, data, prefs, token => next))
             {
                 repaired.Run(true, decline).Wait();
-                Check(prompts == 2 && repaired.CanStart, "Restarted, repaired A can retry the cached offer");
+                Check(prompts == 2 && repaired.CanStart, "Restarted, repaired A can retry the update");
             }
         }
 
@@ -279,8 +311,8 @@ namespace Hajimi
                 Check(attempts == 2 && confirms == 1 && app.CanStart && !app.Busy &&
                     app.Message != null && app.Message.Contains("安装未完成"), "Manual failure reports installation stage");
                 app.Run(true, confirm).Wait();
-                Check(lookups == 1 && attempts == 3 && confirms == 2 && !app.CanStart && !app.Busy,
-                    "Manual retry can complete from cache");
+                Check(lookups == 3 && attempts == 3 && confirms == 2 && !app.CanStart && !app.Busy,
+                    "Each manual retry checks for changes before confirmation");
             }
         }
 
@@ -313,6 +345,33 @@ namespace Hajimi
                 string empty = UpdateDirectory(output);
                 InvalidPackage(() => UpdatePackage.Extract(data, next, empty, CancellationToken.None), "Unsafe ZIP path");
                 Check(!Directory.EnumerateFileSystemEntries(empty).Any(), "Reject unsafe entries before writing");
+            }
+        }
+
+        // Open pools without playing audio. A reinstall can keep the sound ID
+        // while changing the pressed and released files behind it.
+        private static void ReinstallSounds(string assets)
+        {
+            using (var bank = new VoiceBank(assets))
+            {
+                bank.Select(2);
+                int first = bank.Generation;
+                bank.Select(2);
+                Check(bank.Generation == first, "Repeated previews reuse the current voice pool");
+                bank.ReloadBuiltIn();
+                Check(bank.Generation != first, "Reopen press and release sounds after reinstall");
+                bank.Select(4);
+                int single = bank.Generation;
+                bank.ReloadBuiltIn();
+                Check(bank.Generation != single, "Reopen one-shot sounds after reinstall");
+                bank.Select(0);
+                int muted = bank.Generation;
+                bank.ReloadBuiltIn();
+                Check(bank.Generation == muted, "Reinstall leaves muted playback alone");
+                bank.Select(2, Path.Combine(assets, "JellyPaw.wav"));
+                int personal = bank.Generation;
+                bank.ReloadBuiltIn();
+                Check(bank.Generation == personal, "Reinstall preserves the active custom clip");
             }
         }
 
@@ -422,6 +481,7 @@ namespace Hajimi
                 UpdateRootGuards(path, next);
                 UpdateRetryPolicy(path, next);
                 UpdateFiles(path, next);
+                ReinstallSounds(assets);
                 UpdatePreview(assets, output, next);
             }
             finally { Directory.Delete(path, true); }

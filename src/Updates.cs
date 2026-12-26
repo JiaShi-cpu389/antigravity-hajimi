@@ -31,8 +31,8 @@ namespace Hajimi
             }
         }
 
-        internal Updates(string root, string data, Preferences prefs)
-            : this(data, prefs, UpdatePackage.ConfigDirectory(root) != null, ReleaseInfo.LatestRelease,
+        internal Updates(string root, string data, Preferences prefs, Func<CancellationToken, ReleaseInfo> lookup = null)
+            : this(data, prefs, UpdatePackage.ConfigDirectory(root) != null, lookup ?? ReleaseInfo.LatestRelease,
                 (item, stop, applying) => UpdatePackage.Install(root, item, stop, applying))
         {
         }
@@ -65,8 +65,8 @@ namespace Hajimi
                 active.Cancel();
         }
 
-        // An explicit check can also be requested when all automation is off.
-        // An existing offer can go straight to confirmation without another GET.
+        // A release can be repacked under the same tag. A menu action or bubble
+        // click must confirm and verify the current asset, even after a restart.
         internal async Task Run(bool manual, Func<ReleaseInfo, bool> confirm)
         {
             if (!CanStart || (!manual && !prefs.AutoCheckUpdates)) return;
@@ -77,7 +77,7 @@ namespace Hajimi
                 return;
             }
             var now = DateTime.UtcNow;
-            bool check = schedule.Due(now) || (manual && schedule.Offer == null);
+            bool check = manual || schedule.Due(now);
             if (!manual && !check && (!prefs.SilentUpdates || !schedule.CanInstallSilently)) return;
             automatic = !manual;
             using (var operation = new CancellationTokenSource())

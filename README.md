@@ -4,7 +4,7 @@
 
 安装后，哈基米会出现在 Antigravity 窗口边缘。点一下她，就能查看 Gemini 剩余额度和下次重置时间。切换到其他应用时，她会自动隐藏。有新回答或需要你回答问题时，她会短暂出现。
 
-**[下载 v1.2.4 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.4/antigravity-hajimi-1.2.4.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 v1.2.5 安装包](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.5/antigravity-hajimi-1.2.5.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -61,13 +61,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | 只提醒 | 保留「自动检查更新」，关闭「静默自动更新」。同一新版只提醒一次，点击气泡确认后才下载 |
 | 完全手动 | 关闭「自动检查更新」。需要时点击「手动更新」，有新版时确认后安装 |
 
-挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。手动操作可随时发起，错过气泡可从「更新与缓存」选择「更新至…」。若新版未自动加载，请重新打开反重力。
+挂件在反重力位于前台、没有其他提示时检查[最新正式版](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)。**自动检查每 24 小时最多一次**，断网或重启也不会反复检查。点击更新气泡或菜单里的更新按钮时，挂件会先重新获取发布信息，再请你确认。已安装同版本的用户不会重复下载。若新版未自动加载，请重新打开反重力。
 
 更新检查通过系统网络设置访问 GitHub 的[公开 Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与额度查询相互独立。挂件不会向 GitHub 发送登录凭据、额度或会话内容。安装前会核对 ZIP 的 SHA-256、[作者签名](src/Publisher.cs)（RSA-PSS）和包内版本。校验失败时停止安装。
 
 ### 更新中断后如何修复
 
-从 v1.2.2 起，如果升级过程中写入或校验失败，安装器会尝试还原旧版。解决文件占用、磁盘空间或权限问题后，可以右键手动重试。断电、强制结束安装进程或还原失败时，若挂件无法启动或一直要求重新安装，请按以下步骤修复。
+从 v1.2.2 起，如果升级过程中写入或校验失败，安装器会尝试还原旧版。从 v1.2.5 起，使用安装包覆盖安装时也会尝试还原，首次安装会先在临时目录完成编译和校验。解决文件占用、磁盘空间或权限问题后，可以右键手动重试。断电、强制结束安装进程或还原失败时，若挂件无法启动或一直要求重新安装，请按以下步骤修复。
 
 1. 退出挂件和 Antigravity。备份原安装目录中的 `local.json`、全局 `config.json` 和个人数据目录（含 `settings.json` 和 `custom`）。
 2. 从[本项目正式发行页](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/latest)下载与安装目录中 `plugin.json` 版本相同或更高的安装包，**完整解压到另一个目录**，从那里运行 `install.cmd`。自定义安装请沿用原 `-ConfigDir`、`-DataDir` 等参数。不要运行受损目录中的脚本、传入旧的 `-UpgradeFrom` 或手改版本号。
@@ -83,7 +83,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | --- | --- |
 | 左键点哈基米 | 查看 Gemini 剩余额度及本地重置时间 |
 | 点气泡 | 有提醒时关闭提醒。平时从 39 句内置台词和个人台词中随机抽一句，每轮每句出现一次，换轮时避开最近 5 句 |
-| 拖动哈基米 | 靠近窗口边缘自动吸附，左侧会镜像，位置可记住 |
+| 拖动哈基米 | 靠边自动吸附，吸附到左边时镜像，右边时恢复。拖到中间会保留原朝向，重启后记住位置和朝向 |
 | 右键 | 刷新或清除额度缓存、调节角色和气泡大小、开关提醒、切换形象和音效、管理自定义内容、复位或退出 |
 
 右键菜单会显示当前形象、音效和更新方式。点分组标题可以展开或收起，切换分组时会自动收起上一组。退出后，可在 Antigravity 里说“显示哈基米额度挂件”来唤回。
@@ -149,12 +149,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 ## 额度和隐私
 
 - 桌面端读取已在 Windows 版 Antigravity 2.42.0 验证。客户端内部的 `RetrieveUserQuotaSummary` 接口可能随版本变化。仅桌面端模式下，读取失败时挂件会直接提示。
-- 挂件常驻一个进程，连续点击会合并为一次查询。备用 CLI 的有效结果可复用 60 秒，期间仍优先尝试桌面端。挂件只为本次 CLI 查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
-- 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。右键选择「更新与缓存」→「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新额度」。
+- 挂件常驻一个进程，连续点击会合并为一次查询。普通查询期间点「刷新额度」，挂件会在查询结束后补刷一次。离开额度卡片或切到其他应用会取消这次补刷。备用 CLI 的有效结果可复用 60 秒，期间仍优先尝试桌面端。挂件只为本次 CLI 查询设置 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，避免更新检查弹出 Windows Terminal。提醒事件会短暂运行钩子。
+- 刷新时若上次读数距今不足 5 分钟且没有跨过重置点，会先显示该读数、读取时间和「更新中」。到达重置时间后，旧额度卡片会自动收起。右键选择「更新与缓存」→「清除额度缓存」会取消正在进行的查询并清空挂件内存中的结果，不清除 Antigravity 自己的缓存。需要最新数据时请用「刷新额度」。
 - 事件处理程序从客户端传来的数据中提取事件类型和会话编号，通过本机管道通知挂件。开启提醒时，挂件只在提问事件发生后，按编号从本机 Antigravity 的 `conversation_summaries.db` 只读查询对应的标题。标题可能出现在其他应用上方。挂件不保存事件、标题或对话正文，不读屏，不读取密钥文件。
 - 插件安装在用户主目录下的 `.gemini/config/plugins/antigravity-hajimi`。安装程序在 `.gemini/config/config.json` 中启用 `plugins["antigravity-hajimi"]` 和 `sidecars["antigravity-hajimi/hajimi"]`。启动程序在插件的 `bin` 目录，安装副本的 `local.json` 使用相对于插件根目录的路径。
 - 如果工具或数据与插件不在同一盘，安装程序会在配置目录的 `hajimi-links` 下创建本机目录联接。移动跨盘目标后，请用新位置重新运行安装命令。迁移个人数据时，保留 `settings.json` 和整个 `custom` 文件夹。
-- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 记录位置、形象、大小、音效、提醒和更新偏好。`update-state.json` 记录版本检查时间、候选版本、包大小、摘要和提醒、安装状态。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
+- 默认数据目录为 `%USERPROFILE%\.gemini\antigravity\sidecar_data\antigravity-hajimi\hajimi\data`。`settings.json` 记录位置、朝向、形象、大小、音效、提醒和更新偏好。`update-state.json` 记录版本检查时间、候选版本、包大小、摘要和提醒、安装状态。启动失败时，`startup.log` 只记录异常类型。客户端自行管理运行日志。
 
 ### 额度查询走哪条网络
 

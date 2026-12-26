@@ -39,7 +39,7 @@ namespace Hajimi
         private bool started, seenApp, forceCard, showingQuota, pressed, moved, notifying, background;
         private Quota pendingCard;
         private Host.XY origin;
-        private double initialX, initialY;
+        private double dragX, dragY;
 
         internal Overlay(string root, string data, string executable, EventWaitHandle exit,
             EventWaitHandle show, EventWaitHandle refresh)
@@ -131,7 +131,7 @@ namespace Hajimi
                     prefs.Write(file);
                 },
                 Manage,
-                () => { prefs.X = prefs.Y = 1; prefs.Write(file); Position(true); },
+                () => { prefs.SetPosition(1, 1); prefs.Write(file); Position(true); },
                 Close,
                 () => { forceCard = false; quota.Clear(); Say("额度缓存已清除"); },
                 () => {
@@ -222,8 +222,7 @@ namespace Hajimi
         private void Notify(string message)
         {
             updateBubble = false;
-            pendingCard = null;
-            showingQuota = false;
+            LeaveQuota();
             portrait.ShowReminder(message, true);
             notifying = true;
             dismissAt = clock.ElapsedMilliseconds + (message.EndsWith(Reminder.QuestionText, StringComparison.Ordinal) ? 9000 : 6500);
@@ -246,9 +245,8 @@ namespace Hajimi
         private void Say(string text)
         {
             updateBubble = false;
-            pendingCard = null;
+            LeaveQuota();
             notifying = false;
-            showingQuota = false;
             portrait.ShowText(text, true);
             dismissAt = clock.ElapsedMilliseconds + 6000;
         }
@@ -294,6 +292,7 @@ namespace Hajimi
             if (exit.WaitOne(0)) { Close(); return; }
             if (confirming) return;
             bool summon = show.WaitOne(0);
+            if (summon && started) voice.ReloadBuiltIn();
             if (refresh.WaitOne(0))
             {
                 forceCard = true;
@@ -365,6 +364,9 @@ namespace Hajimi
                 Request(false, true);
             }
             if (pendingCard != null && quota.WhileReading(DateTimeOffset.UtcNow) == null) PendingCard();
+            // Hover and an open menu may extend the normal dismissal timer,
+            // but a final card must not outlive either quota window.
+            if (showingQuota && quota.FinalCardReset(DateTimeOffset.UtcNow)) Dismiss();
             if (dismissAt > 0 && now >= dismissAt && !options.IsOpen && !portrait.Bubble.IsMouseOver) Dismiss();
             CheckUpdates(now);
         }
@@ -375,7 +377,7 @@ namespace Hajimi
             if (factor <= 0) return;
             widthPx = (int)Math.Round(portrait.Width * factor);
             heightPx = (int)Math.Round(portrait.Height * factor);
-            bool left = !background && prefs.X == 0;
+            bool left = !background && prefs.Mirrored;
             if (!pressed && portrait.IsLeft != left) portrait.Mirror(left);
             // WPF sizes are device independent. Win32 window coordinates are in
             // physical pixels. Reconcile them again after crossing displays.
@@ -387,8 +389,10 @@ namespace Hajimi
                 Height = heightPx / scale;
                 force = true;
             }
-            host.Place(frame.X + (int)Math.Round((background ? 1 : prefs.X) * (frame.W - widthPx)),
-                frame.Y + (int)Math.Round((background ? 1 : prefs.Y) * (frame.H - heightPx)), force);
+            double x = background ? 1 : pressed ? dragX : prefs.X;
+            double y = background ? 1 : pressed ? dragY : prefs.Y;
+            host.Place(frame.X + (int)Math.Round(x * (frame.W - widthPx)),
+                frame.Y + (int)Math.Round(y * (frame.H - heightPx)), force);
         }
 
         private void Press(object sender, MouseButtonEventArgs args)
@@ -396,8 +400,8 @@ namespace Hajimi
             args.Handled = true;
             if (background) { Dismiss(); return; }
             if (pressed || !host.TakePressPoint(out origin) || !portrait.Cat.CaptureMouse()) return;
-            initialX = prefs.X;
-            initialY = prefs.Y;
+            dragX = prefs.X;
+            dragY = prefs.Y;
             pressed = true;
             moved = false;
             portrait.Press(true);
@@ -412,8 +416,8 @@ namespace Hajimi
             if (!moved && dx * dx + dy * dy < 9 * frame.Scale * frame.Scale) return;
             if (!moved) Dismiss();
             moved = true;
-            prefs.X = Bounds.Clamp(initialX + dx / Math.Max(1, frame.W - widthPx));
-            prefs.Y = Bounds.Clamp(initialY + dy / Math.Max(1, frame.H - heightPx));
+            dragX = frame.W > widthPx ? Bounds.Clamp(prefs.X + dx / (frame.W - widthPx)) : prefs.X;
+            dragY = frame.H > heightPx ? Bounds.Clamp(prefs.Y + dy / (frame.H - heightPx)) : prefs.Y;
             Position(false);
         }
 
@@ -427,8 +431,7 @@ namespace Hajimi
             portrait.Press(false);
             voice.Play(false);
             if (!moved) { Request(false, true); return; }
-            prefs.X = Bounds.Snap(prefs.X, frame.W, widthPx);
-            prefs.Y = Bounds.Snap(prefs.Y, frame.H, heightPx);
+            prefs.SetPosition(Bounds.Snap(dragX, frame.W, widthPx), Bounds.Snap(dragY, frame.H, heightPx));
             prefs.Write(file);
             Position(true);
         }
@@ -437,18 +440,23 @@ namespace Hajimi
         {
             if (!pressed) return;
             pressed = false;
-            prefs.X = initialX;
-            prefs.Y = initialY;
             portrait.Cat.ReleaseMouseCapture();
             portrait.Press(false);
+        }
+
+        private void LeaveQuota()
+        {
+            forceCard = false;
+            pendingCard = null;
+            showingQuota = false;
+            quota.CancelQueuedRefresh();
         }
 
         private void Dismiss()
         {
             updateBubble = false;
-            pendingCard = null;
+            LeaveQuota();
             notifying = false;
-            showingQuota = false;
             dismissAt = 0;
             portrait.Dismiss();
         }
@@ -473,7 +481,7 @@ namespace Hajimi
         // manual refresh or a passed reset boundary asks the App to update it.
         private async void Request(bool force, bool display)
         {
-            if (quota.InFlight) { if (display) PendingCard(); return; }
+            if (quota.Merge(force)) { if (display) PendingCard(); return; }
             var cached = quota.Value;
             var now = DateTimeOffset.UtcNow;
             if (quota.Reuse(force, clock.ElapsedMilliseconds, now))
@@ -489,8 +497,13 @@ namespace Hajimi
                     Dispatcher.BeginInvoke(new Action(() => {
                         if (quota.Preview(request, value) && showingQuota && IsVisible) PendingCard();
                     })), refresh, cached));
-                if (quota.Finish(request, result, clock.ElapsedMilliseconds, refresh) && showingQuota && IsVisible)
-                    Card(quota.Value);
+                if (!quota.Finish(request, result, clock.ElapsedMilliseconds, refresh) ||
+                    !showingQuota || !IsVisible || background) return;
+                if (!quota.RefreshQueued) { Card(quota.Value); return; }
+                // Focus may have changed since the last timer tick.
+                Bounds current;
+                if (host.TryGetFrame(out current)) Request(true, true);
+                else Dismiss();
             }
         }
     }

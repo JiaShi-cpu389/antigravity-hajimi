@@ -237,7 +237,29 @@ try {
     Assert-Case (($plain.Split([string[]]@($anchor),[StringSplitOptions]::None)).Length -eq 2) 'Check test injection point'
     $injected = $plain.Replace($anchor,$wrapper)
 
+    # A failed first install must not strand a manifest-less plugin folder.
+    [IO.File]::WriteAllText($data,'occupied')
+    Invoke-Fixture $a '' $false
+    Assert-Case (-not [IO.Directory]::Exists($root)) 'Failed first install claimed the target'
+    Assert-Case ([IO.File]::ReadAllText($data) -ceq 'occupied') 'Changed the blocking file'
+    Assert-Case (-not [IO.File]::Exists((Join-Path $config 'config.json'))) 'Enabled an incomplete installation'
+    Assert-Case (-not [IO.Directory]::GetFileSystemEntries((Join-Path $config 'plugins')).Count) 'Stranded staging directory'
+    [IO.File]::Delete($data)
+    $foreign = Join-Path $temp 'foreign'
+    $unknown = Join-Path $foreign 'plugins\antigravity-hajimi'
+    [void][IO.Directory]::CreateDirectory($unknown)
+    [IO.File]::WriteAllText((Join-Path $unknown 'keep.txt'),'mine')
+    Invoke-Fixture $a '' $false $foreign
+    Assert-Case ([IO.Directory]::GetFileSystemEntries($unknown).Count -eq 1 -and
+        [IO.File]::ReadAllText((Join-Path $unknown 'keep.txt')) -ceq 'mine') 'Took over an unknown directory'
+    $nestedConfig = Join-Path $temp 'config[extra]'
+    $nestedRoot = Join-Path $nestedConfig 'plugins\antigravity-hajimi'
+    $nestedData = Join-Path $nestedRoot 'user data'
+    $null = & (Join-Path $a 'scripts\Install.ps1') -ConfigDir $nestedConfig -DataDir $nestedData -DesktopOnly -NoStart
+    $nestedLocal = Read-JsonFile (Join-Path $nestedRoot 'local.json')
+    Assert-Case ([IO.Directory]::Exists($nestedData) -and $nestedLocal.dataDir -ceq 'user data') 'Staged data path leaked'
     Invoke-Fixture $a '' $true
+    Write-Output 'PASS first install failure, retry and foreign directory preservation'
     $bin = Join-Path $root 'bin'
     $binaryA = (Get-ChildItem -LiteralPath $bin -File -Filter 'Hajimi.Desktop-*.exe').FullName
     Assert-Installed $old $binaryA
@@ -326,6 +348,29 @@ try {
         Assert-Restored
     } finally { [IO.File]::WriteAllBytes($sourceSide,$original) }
     Write-Output 'PASS missing restart_policy rejected after writing, A restored'
+
+    # Ordinary installs also replace an existing version. They must roll
+    # back all runtime files even if a lock prevents the last replacement.
+    $handle = [IO.File]::Open($side,'Open','Read','Read')
+    try { Invoke-Fixture $b '' $false } finally { $handle.Dispose() }
+    Assert-Restored
+    $globalConfig = Join-Path $config 'config.json'
+    $savedConfig = [IO.File]::ReadAllBytes($globalConfig)
+    try {
+        [IO.File]::WriteAllText($globalConfig,'{"untouched":1}')
+        $handle = [IO.File]::Open($globalConfig,'Open','Read','Read')
+        try { Invoke-Fixture $b '' $false } finally { $handle.Dispose() }
+        Assert-Case ([IO.File]::ReadAllText($globalConfig) -ceq '{"untouched":1}') 'Changed user configuration'
+        Assert-Restored $globalConfig
+    } finally { [IO.File]::WriteAllBytes($globalConfig,$savedConfig) }
+    Invoke-Fixture $b '' $true
+    Assert-Installed $new $binaryB
+    [IO.File]::Delete($added)
+    [IO.File]::Delete($local)
+    Invoke-Fixture $a '' $true
+    Assert-Installed $old $binaryA
+    Assert-Restored
+    Write-Output 'PASS manual install rollback, retry and missing local.json repair'
 
     # A clean, uninstrumented installer must accept the very same A -> B offer.
     Invoke-Fixture $b $old $true

@@ -213,6 +213,13 @@ function Get-HajimiCurrentBytes([string] $Path) {
     return $null
 }
 
+function Write-HajimiConfig {
+    if ($before -ceq $after) { return }
+    $current = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
+    if ($current -cne $before) { throw 'Antigravity 设置刚刚发生变动，请再运行一次安装程序。' }
+    Write-HajimiFile $settings ($utf8.GetBytes($after))
+}
+
 function Install-HajimiFiles($Plan) {
     $equal = [Collections.StructuralComparisons]::StructuralEqualityComparer
     $changes = [Collections.Generic.List[object]]::new()
@@ -230,7 +237,7 @@ function Install-HajimiFiles($Plan) {
     try {
         foreach ($change in $changes) {
             if (-not $equal.Equals((Get-HajimiCurrentBytes $change.Path), $change.Before) -or
-                -not [IO.File]::Exists($localFile)) { throw "安装期间文件发生变化 $($change.Path)" }
+                ($UpgradeFrom -and -not [IO.File]::Exists($localFile))) { throw "安装期间文件发生变化 $($change.Path)" }
             $attempted++
             Write-HajimiFile $change.Path $change.After
         }
@@ -240,6 +247,7 @@ function Install-HajimiFiles($Plan) {
             }
         }
         Assert-HajimiInstalled
+        if (-not $UpgradeFrom) { Write-HajimiConfig }
     } catch {
         $cause = $_
         $problems = [Collections.Generic.List[string]]::new()
@@ -280,6 +288,7 @@ try {
 } finally { $sha.Dispose() }
 $mutex = [Threading.Mutex]::new($false, 'Global\HajimiInstall-' + $identity)
 $locked = $false
+$staging = $null
 try {
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw '另一个安装程序正在更新该挂件，请稍后重试。' }
@@ -292,7 +301,8 @@ try {
     if ($incoming -isnot [Collections.IDictionary] -or $incoming.name -isnot [string] -or
         $incoming.name -cne $name -or $incoming.version -isnot [string] -or
         $incoming.version -notmatch '^\d+\.\d+\.\d+$') { throw '安装包名称或版本不正确。' }
-    if ([IO.Directory]::Exists($folder)) {
+    $firstInstall = -not [IO.Directory]::Exists($folder)
+    if (-not $firstInstall) {
         if (-not [IO.File]::Exists($manifest)) { throw "目标文件夹已有其他内容，未覆盖 $folder" }
         $existing = $json.DeserializeObject([IO.File]::ReadAllText($manifest))
         if ($existing -isnot [Collections.IDictionary] -or $existing.name -isnot [string] -or
@@ -339,6 +349,15 @@ try {
     Assert-HajimiTarget (Join-Path $folder $sidecar)
     Assert-HajimiTarget (Join-Path $folder 'hooks.json')
     Assert-HajimiTarget (Join-Path $folder 'bin')
+    if ($firstInstall) {
+        # Compile and validate outside the live directory. Keep the staging
+        # parent free of plugin.json so the host cannot discover it as a plugin.
+        $destination = $folder
+        [void][IO.Directory]::CreateDirectory($plugins)
+        $scratch = '.' + [IO.Path]::GetRandomFileName()
+        $staging = (New-Item -ItemType Directory -Path (Join-Path $plugins $scratch)).FullName
+        $folder = Join-Path $staging 'new'
+    }
     $binary = New-HajimiBinary -Source $source -Data $folder
     Assert-HajimiTarget $binary
     # Match the three parts ReleaseInfo.Current actually uses. Windows display
@@ -348,7 +367,18 @@ try {
     }
 
     if (-not $UpgradeFrom) {
-        [IO.Directory]::CreateDirectory($data) | Out-Null
+        # An explicitly selected in-plugin data directory moves with the install.
+        $create = $data
+        if ($firstInstall) {
+            foreach ($base in @($hostFolder, $destination)) {
+                if ($data -eq $base -or $data.StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                    $create = $folder + $data.Substring($base.Length)
+                    $data = $hostFolder + $data.Substring($base.Length)
+                    break
+                }
+            }
+        }
+        [IO.Directory]::CreateDirectory($create) | Out-Null
         $paths = [ordered]@{
             cliPath = if ($cli) { Get-HajimiRelativePath $cli 'cli' } else { '' }
             dataDir = Get-HajimiRelativePath $data 'data'
@@ -371,19 +401,29 @@ try {
     $plan['plugin.json'] = $manifestBytes
     # Switch the App to the new binary only once the other files are ready.
     $plan[$sidecar] = $utf8.GetBytes(($entry | ConvertTo-Json -Depth 8))
-    if ($UpgradeFrom) {
-        Install-HajimiFiles $plan
-    } else {
+    if ($firstInstall) {
         foreach ($relative in $plan.Keys) { Write-HajimiFile (Join-Path $folder $relative) $plan[$relative] }
         Assert-HajimiInstalled
-        if ($before -cne $after) {
-            $current = if ([IO.File]::Exists($settings)) { [IO.File]::ReadAllText($settings) } else { '{}' }
-            if ($current -cne $before) { throw 'Antigravity 设置刚刚发生变动，请再运行一次安装程序。' }
-            Write-HajimiFile $settings ($utf8.GetBytes($after))
-        }
+        # Same-volume rename fails safely if another directory appeared.
+        [IO.Directory]::Move($folder, $destination)
+        $folder = $destination
+        $binary = Join-Path (Join-Path $folder 'bin') ([IO.Path]::GetFileName($binary))
+        Write-HajimiConfig
+    } else {
+        # Archive installs and in-app upgrades share the same rollback path.
+        Install-HajimiFiles $plan
     }
     Remove-HajimiLegacySound
 } finally {
+    if ($staging) {
+        try {
+            if ([IO.Path]::GetDirectoryName($staging) -eq $plugins -and
+                [IO.Path]::GetFileName($staging) -ceq $scratch -and
+                -not ([IO.File]::GetAttributes($staging) -band [IO.FileAttributes]::ReparsePoint)) {
+                [IO.Directory]::Delete($staging, $true)
+            }
+        } catch { Write-Warning "临时安装目录未能清理 $staging" }
+    }
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
 }

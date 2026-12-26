@@ -50,10 +50,28 @@ namespace Hajimi
         internal Quota Value { get; private set; }
         internal long RetryAt { get; private set; }
         internal bool InFlight { get { return pending != null; } }
+        internal bool RefreshQueued { get; private set; }
+
+        // Several refresh clicks during one ordinary read need just one forced
+        // follow-up. A read that was already forced satisfies all those clicks.
+        internal bool Merge(bool force)
+        {
+            if (!InFlight) return false;
+            RefreshQueued |= force;
+            return true;
+        }
+
+        internal void CancelQueuedRefresh() { RefreshQueued = false; }
+
+        internal bool FinalCardReset(DateTimeOffset now)
+        {
+            return !InFlight && Value != null && Value.ResetPassed(now);
+        }
 
         internal CancellationTokenSource Start()
         {
             if (InFlight) throw new InvalidOperationException("额度查询已在进行中。");
+            RefreshQueued = false;
             preview = null;
             return pending = new CancellationTokenSource();
         }
@@ -76,7 +94,7 @@ namespace Hajimi
 
         internal bool Reuse(bool refresh, long elapsed, DateTimeOffset now)
         {
-            if (Value == null || elapsed >= RetryAt) return false;
+            if (Value == null || elapsed >= RetryAt || (refresh && RefreshQueued)) return false;
             if (Value.Error != null) return true;
             return (!refresh || lastRefresh) && !Value.Expired(now);
         }
@@ -89,6 +107,7 @@ namespace Hajimi
             // A reset can also occur while the UI dispatch queue is busy.
             Value = result.AtCompletion(DateTimeOffset.UtcNow);
             lastRefresh = refresh;
+            if (refresh) RefreshQueued = false;
             RetryAt = now + (Value.Error == null ? 1500 : 5000);
             return true;
         }
@@ -99,6 +118,7 @@ namespace Hajimi
             pending = null;
             preview = null;
             Value = null;
+            RefreshQueued = false;
             lastRefresh = false;
             RetryAt = 0;
             if (old != null) old.Cancel();
@@ -293,17 +313,20 @@ namespace Hajimi
         // The CLI can print a complete success response well before it exits.
         // Only a validated response may be previewed. The exit code and final
         // output still decide what enters the cache.
-        internal static async Task<Quota> ReadUsage(TextReader reader, Action<Quota> preview,
+        internal static Quota ReadUsage(TextReader reader, Action<Quota> preview,
             Func<DateTimeOffset> utcNow = null)
         {
             const int maxChars = 1024 * 1024;
             var buffer = new char[4096];
             var json = new StringBuilder();
             Quota parsed = null;
+            bool oversized = false;
             int count;
-            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
             {
-                if (json.Length + count > maxChars) return Failed("额度数据过大");
+                // Keep draining the pipe so the CLI can finish writing and exit.
+                if (oversized) continue;
+                if (json.Length + count > maxChars) { oversized = true; continue; }
                 json.Append(buffer, 0, count);
                 int end = count - 1;
                 while (end >= 0 && char.IsWhiteSpace(buffer[end])) end--;
@@ -315,7 +338,21 @@ namespace Hajimi
                 preview(parsed);
                 preview = null;
             }
-            return parsed ?? Parse(json.ToString());
+            return oversized ? Failed("额度数据过大") : parsed ?? Parse(json.ToString());
+        }
+
+        internal static string ReadDiagnostics(TextReader reader)
+        {
+            // Retain a bounded diagnostic prefix, never an entire CLI log.
+            const int maxChars = 64 * 1024;
+            var buffer = new char[4096];
+            var text = new StringBuilder();
+            int count;
+            while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (text.Length < maxChars) text.Append(buffer, 0, Math.Min(count, maxChars - text.Length));
+            }
+            return text.ToString();
         }
 
         internal static Quota Query(string executable, string directory, CancellationToken cancellation,
@@ -382,8 +419,10 @@ namespace Hajimi
             using (var process = QuietCli.Start(executable, directory))
             using (cancellation.Register(process.Stop))
             {
-                Task<Quota> text = ReadUsage(process.StandardOutput, preview);
-                Task<string> errors = process.StandardError.ReadToEndAsync();
+                // Drain both pipes concurrently. On .NET Framework, successive
+                // ReadAsync calls on anonymous pipes can race in Stream.EndRead.
+                var text = Task.Run(() => ReadUsage(process.StandardOutput, preview));
+                var errors = Task.Run(() => ReadDiagnostics(process.StandardError));
                 if (!process.WaitForExit(20000))
                 {
                     process.Stop();
