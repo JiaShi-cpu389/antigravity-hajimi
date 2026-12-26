@@ -2,11 +2,11 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-hajimi",
   "displayName": "哈基米额度挂件",
-  "version": "1.2.6",
-  "description": "Windows 版 Antigravity 额度挂件。点哈基米查看 Gemini 余量和重置时间，接收回答和提问提醒，右键调整角色和气泡大小。",
+  "version": "1.2.6-preview.1",
+  "description": "macOS 预览版 Antigravity 额度挂件。点哈基米查看 Gemini 余量和重置时间，接收回答和提问提醒，右键调整角色和气泡大小。",
   "logo": "assets/hajimi.png",
   "license": "MIT",
   "author": { "name": "JiaShi-cpu389" },
-  "keywords": ["gemini", "quota", "desktop-pet", "windows"],
+  "keywords": ["gemini", "quota", "desktop-pet", "macos"],
   "suggestedPrompts": ["显示哈基米额度挂件", "刷新哈基米的 Gemini 额度"]
 }
