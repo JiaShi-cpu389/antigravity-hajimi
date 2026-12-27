@@ -6,7 +6,7 @@
 
 > [Linux 分支](https://github.com/JiaShi-cpu389/antigravity-hajimi/tree/linux) 和 [macOS 分支](https://github.com/JiaShi-cpu389/antigravity-hajimi/tree/macos) **仍在测试阶段**。如需试用，请按对应分支的 README 安装。下方安装包和安装步骤仅适用于 Windows。
 
-**[下载 Windows 正式版 v1.2.6](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.6/antigravity-hajimi-1.2.6.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
+**[下载 Windows 正式版 v1.2.7](https://github.com/JiaShi-cpu389/antigravity-hajimi/releases/download/v1.2.7/antigravity-hajimi-1.2.7.zip)** · [安装](#安装) · [更新设置](#更新设置) · [使用说明](#怎么玩) · [额度获取原理](#额度获取原理) · [开发历史](docs/开发历史.md)
 
 ![左侧是默认的紫发哈基米，右侧是炫彩哈基米](docs/preview.png)
 
@@ -86,9 +86,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Install.ps1 -A
 | 左键点哈基米 | 查看 Gemini 剩余额度及本地重置时间 |
 | 点气泡正文 | 有提醒时关闭提醒。平时从 39 句内置台词和个人台词中随机抽一句，每轮每句出现一次，换轮时避开最近 5 句 |
 | 拖动哈基米 | 靠边自动吸附，吸附到左边时镜像，右边时恢复。拖到中间会保留原朝向，重启后记住位置和朝向 |
-| 右键 | 刷新或清除额度缓存、调节角色和气泡大小、开关提醒、切换形象和音效、管理自定义内容、复位或退出 |
+| 悬停后点「☰」或直接右键 | 刷新或清除额度缓存、调节角色和气泡大小、开关提醒、切换形象和音效、管理自定义内容、复位或退出 |
 
-右键菜单会显示当前形象、音效和更新方式。点分组标题可以展开或收起，切换分组时会自动收起上一组。退出后，可在 Antigravity 里说“显示哈基米额度挂件”来唤回。
+把鼠标移到哈基米身上，右上角会出现「☰」。点击后菜单在按钮上方展开，靠近屏幕顶端时改放在角色旁边。角色翻转时按钮移到左上角。直接右键仍在鼠标附近打开菜单。移开鼠标后按钮自动隐藏，后台提醒不显示按钮。
+
+点「☰」和右键打开的是同一个菜单。菜单会显示当前形象、音效和更新方式。点分组标题可以展开或收起，切换分组时会自动收起上一组。退出后，可在 Antigravity 里说“显示哈基米额度挂件”来唤回。
 
 ![哈基米右键菜单，从左到右依次为收起状态、点击音效和形象与大小](docs/menu.png)
 

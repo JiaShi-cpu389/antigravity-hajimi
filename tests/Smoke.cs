@@ -1057,6 +1057,48 @@ namespace Hajimi
             finally { File.Delete(a); File.Delete(b); Directory.Delete(isolated); }
         }
 
+        private static void MenuShortcut(string assets, string output)
+        {
+            var scene = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (bool left in new[] { false, true })
+            {
+                var art = new Portrait(assets, !left, left ? 1 : 0);
+                var button = art.MenuButton;
+                Check(button.Visibility == Visibility.Hidden && !button.Focusable, "Hidden menu shortcut");
+                button.Visibility = Visibility.Visible;
+                art.Mirror(left);
+                foreach (int size in new[] { 60, 100, 160 })
+                foreach (int bubble in new[] { 60, 160 })
+                {
+                    art.Resize(size, bubble);
+                    art.ShowText("哈基米", false);
+                    art.Measure(new Size(art.Width, art.Height));
+                    art.Arrange(new Rect(0, 0, art.Width, art.Height));
+                    art.UpdateLayout();
+                    double x = Canvas.GetLeft(button), y = Canvas.GetTop(button);
+                    double inset = left ? x : art.Width - x - button.Width;
+                    Check(Math.Abs(inset - .03 * art.Cat.Width) < .01 &&
+                        Math.Abs(y - Canvas.GetTop(art.Cat) - .09 * art.Cat.Height) < .01,
+                        "Menu follows character corner, independent of bubble scale");
+                    var center = new Point(x + button.Width / 2, y + button.Height / 2);
+                    var target = VisualTreeHelper.HitTest(art, center).VisualHit;
+                    Check(button.IsAncestorOf(target) || target == button, "Menu receives its own clicks");
+                    Check(!art.Cat.IsAncestorOf(target) && !art.Bubble.IsAncestorOf(target), "Separate input region");
+                }
+                art.Resize(100, 100);
+                art.Dismiss();
+                scene.Children.Add(new Border {
+                    Width = 220, Height = 216, ClipToBounds = true,
+                    Background = Portrait.ColorBrush(left ? "#f7f6fe" : "#19191c"),
+                    Child = new Viewbox { Child = art, Width = 308, Height = 308,
+                        HorizontalAlignment = left ? HorizontalAlignment.Left : HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Margin = left ? new Thickness(14, -106, -102, 14) : new Thickness(-102, -106, 14, 14) }
+                });
+            }
+            Save(scene, 440, 216, Path.Combine(output, "menu-shortcut.png"));
+        }
+
         private static void BubbleHits(string assets)
         {
             foreach (bool left in new[] { false, true })
@@ -1239,11 +1281,12 @@ namespace Hajimi
                 PersonalData(assets, output);
                 Relocation(assets, output);
                 Skins(assets, output);
+                MenuShortcut(assets, output);
                 BubbleHits(assets);
                 StarBoardControls(assets);
                 Scales(assets, output);
                 Render(assets, output);
-                Console.WriteLine("PASS: " + passed + " checks, five WPF previews.");
+                Console.WriteLine("PASS: " + passed + " checks, six WPF previews.");
                 return 0;
             }
             catch (Exception e)

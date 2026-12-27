@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -39,6 +41,9 @@ namespace Hajimi
         private readonly BitmapSource[] skins = new BitmapSource[2];
         internal int Skin { get; private set; }
         internal readonly Image Cat;
+        internal readonly Button MenuButton = new Button {
+            Visibility = Visibility.Hidden, Focusable = false, Cursor = Cursors.Hand
+        };
         internal readonly Canvas Bubble = new Canvas { Width = Edge, Height = 700, Visibility = Visibility.Hidden };
         private readonly Canvas outline = new Canvas { Width = Edge, Height = 700 };
         private readonly StackPanel copy = new StackPanel { Width = 552 };
@@ -110,6 +115,32 @@ namespace Hajimi
             Bubble.RenderTransform = new TransformGroup { Children = { pop, bubbleSize } };
             copy.IsHitTestVisible = false;
             Children.Add(Bubble);
+            AutomationProperties.SetName(MenuButton, "打开设置菜单");
+            MenuButton.Background = ColorBrush(dark ? "#302c48" : "#f5f1ff");
+            MenuButton.Foreground = ColorBrush(dark ? "#e1d8ff" : "#6957b1");
+            MenuButton.BorderBrush = ColorBrush("#c5b5fc");
+            MenuButton.Resources["MenuHover"] = ColorBrush(dark ? "#504572" : "#e4dbff");
+            MenuButton.Template = (ControlTemplate)XamlReader.Parse(
+                @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                    xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'>
+                  <Viewbox>
+                    <Border x:Name='Tile' Width='24' Height='24' CornerRadius='7'
+                        Background='{TemplateBinding Background}' BorderThickness='1'
+                        BorderBrush='{TemplateBinding BorderBrush}'>
+                      <Path Data='M5.5 6 H16.5 M5.5 11 H16.5 M5.5 16 H16.5' Stroke='{TemplateBinding Foreground}'
+                            StrokeThickness='2' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
+                    </Border>
+                  </Viewbox>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property='IsMouseOver' Value='True'>
+                      <Setter TargetName='Tile' Property='Background' Value='{DynamicResource MenuHover}'/>
+                    </Trigger>
+                    <Trigger Property='IsPressed' Value='True'>
+                      <Setter TargetName='Tile' Property='Opacity' Value='0.75'/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>");
+            Children.Add(MenuButton);
             Mirror(false);
         }
 
@@ -147,6 +178,13 @@ namespace Hajimi
             Cat.Height = Cat.Width * Math.Min(1, (double)image.PixelHeight / image.PixelWidth);
             SetTop(Cat, Height - Cat.Height);
             SetLeft(Cat, mirrored ? 0 : Width - Cat.Width);
+            // Size the shortcut in the same coordinates as the character.
+            // The viewbox normally maps 1026 portrait units to 308 DIPs.
+            double side = Math.Max(20.0 * Edge / 308, Math.Min(34.0 * Edge / 308, Cat.Width * .125));
+            MenuButton.Width = MenuButton.Height = side;
+            double inset = Cat.Width * .03;
+            SetLeft(MenuButton, mirrored ? inset : Width - inset - side);
+            SetTop(MenuButton, Math.Min(Height - side, GetTop(Cat) + Cat.Height * .09));
         }
 
         internal void Resize(int characterPercent, int bubblePercent)
@@ -200,7 +238,7 @@ namespace Hajimi
         {
             CancelFlight();
             mirrored = left;
-            SetLeft(Cat, left ? 0 : Width - Cat.Width);
+            LayoutSkin();
             SetLeft(Bubble, left ? Width - Edge * bubbleSize.ScaleX : 0);
             Cat.RenderTransform = new TransformGroup { Children = {
                 new ScaleTransform(left ? -1 : 1, 1), press

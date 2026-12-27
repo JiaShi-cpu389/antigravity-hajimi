@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -36,7 +37,7 @@ namespace Hajimi
         private StarWindow game;
         private Bounds frame;
         private int widthPx, heightPx;
-        private long nextCheck, dismissAt, lastSeen, saveAt;
+        private long nextCheck, dismissAt, lastSeen, saveAt, hideMenuAt;
         private bool started, seenApp, forceCard, showingQuota, pressed, moved, notifying, background;
         private Quota pendingCard;
         private Host.XY origin;
@@ -84,6 +85,21 @@ namespace Hajimi
             portrait.Cat.MouseMove += Move;
             portrait.Cat.MouseLeftButtonUp += Release;
             portrait.Cat.LostMouseCapture += delegate { if (pressed) CancelPress(); };
+            portrait.Cat.MouseEnter += delegate { MenuHover(); };
+            portrait.MenuButton.MouseEnter += delegate { MenuHover(); };
+            portrait.Cat.MouseLeave += delegate { DelayMenuHide(); };
+            portrait.MenuButton.MouseLeave += delegate { DelayMenuHide(); };
+            portrait.MenuButton.Click += delegate { Menu(true); };
+            LocationChanged += delegate {
+                if (!options.IsOpen || options.PlacementTarget != this) return;
+                // Moving the owner alone does not invalidate WPF popup placement.
+                options.PlacementRectangle = Rect.Empty;
+                AlignShortcut(null, EventArgs.Empty);
+            };
+            options.Closed += delegate {
+                portrait.LayoutUpdated -= AlignShortcut;
+                DelayMenuHide();
+            };
             portrait.Bubble.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 e.Handled = true;
                 if (updateBubble) { Dismiss(); StartUpdate(true); return; }
@@ -99,7 +115,7 @@ namespace Hajimi
             };
             MouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) {
                 e.Handled = true;
-                if (!pressed && !background) Menu();
+                Menu(false);
             };
             Closed += delegate {
                 timer.Stop();
@@ -124,8 +140,49 @@ namespace Hajimi
             timer.Start();
         }
 
-        private void Menu()
+        private void MenuHover()
         {
+            if (pressed || background) return;
+            hideMenuAt = 0;
+            portrait.MenuButton.Visibility = Visibility.Visible;
+        }
+
+        private void DelayMenuHide()
+        {
+            // Allow the pointer to cross the transparent gap above the ear.
+            hideMenuAt = clock.ElapsedMilliseconds + 180;
+        }
+
+        private void AlignShortcut(object sender, EventArgs args)
+        {
+            if (!IsVisible || options.PlacementTarget != this) return;
+            // A WPF popup is a separate window. Keep its placement rectangle
+            // in overlay DIPs so it follows the button during live resizing.
+            var area = host.WorkArea();
+            if (area.Dpi <= 0) return;
+            double above = (portrait.Cat.PointToScreen(new Point()).Y - area.Y) / area.Scale;
+            bool onTop = above >= 220;
+            var rect = portrait.Cat.TransformToAncestor(this).TransformBounds(new Rect(portrait.Cat.RenderSize));
+            if (onTop)
+            {
+                var button = portrait.MenuButton.TransformToAncestor(this).TransformBounds(new Rect(portrait.MenuButton.RenderSize));
+                rect = new Rect(button.X, rect.Y, button.Width, button.Height);
+            }
+            options.Placement = onTop ? PlacementMode.Top :
+                portrait.IsLeft ? PlacementMode.Right : PlacementMode.Left;
+            options.VerticalOffset = onTop ? -6 : 0;
+            options.PlacementRectangle = rect;
+            double room = onTop ? above : area.H / area.Scale;
+            ((FrameworkElement)options.Child).MaxHeight = Math.Max(150, room - 20);
+        }
+
+        private void Menu(bool fromButton)
+        {
+            if (pressed || background || options.IsOpen) return;
+            options.PlacementTarget = fromButton ? (UIElement)this : portrait;
+            options.Placement = fromButton ? PlacementMode.Top : PlacementMode.MousePoint;
+            options.PlacementRectangle = Rect.Empty;
+            options.VerticalOffset = fromButton ? -6 : 0;
             var area = host.WorkArea();
             options.Build(prefs, () => Request(true, true),
                 index => { prefs.Skin = index; SelectSkin(null); },
@@ -152,6 +209,11 @@ namespace Hajimi
                 },
                 updates.Button, updates.CanStart ? (Action)(() => StartUpdate(true)) : null,
                 area.Dpi > 0 ? area.H / area.Scale : 0, PlayStars);
+            if (fromButton)
+            {
+                AlignShortcut(null, EventArgs.Empty);
+                portrait.LayoutUpdated += AlignShortcut;
+            }
             options.IsOpen = true;
         }
 
@@ -339,6 +401,7 @@ namespace Hajimi
             if (game != null && game.IsActive) background = true;
             if (background)
             {
+                portrait.MenuButton.Visibility = Visibility.Hidden;
                 if (notifying)
                 {
                     frame = host.WorkArea();
@@ -375,6 +438,12 @@ namespace Hajimi
                 Show();
             }
             Position(appearing || summon || wasBackground);
+            if (hideMenuAt > 0 && now >= hideMenuAt && !options.IsOpen)
+            {
+                hideMenuAt = 0;
+                if (!portrait.Cat.IsMouseOver && !portrait.MenuButton.IsMouseOver)
+                    portrait.MenuButton.Visibility = Visibility.Hidden;
+            }
             if (!started)
             {
                 started = true;
@@ -432,6 +501,7 @@ namespace Hajimi
             dragY = prefs.Y;
             pressed = true;
             moved = false;
+            portrait.MenuButton.Visibility = Visibility.Hidden;
             portrait.Press(true);
             voice.Play(true);
         }
@@ -457,6 +527,7 @@ namespace Hajimi
             pressed = false;
             portrait.Cat.ReleaseMouseCapture();
             portrait.Press(false);
+            if (portrait.Cat.IsMouseOver) MenuHover();
             voice.Play(false);
             if (!moved) { Request(false, true); return; }
             prefs.SetPosition(Bounds.Snap(dragX, frame.W, widthPx), Bounds.Snap(dragY, frame.H, heightPx));
