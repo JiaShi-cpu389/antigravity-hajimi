@@ -17,6 +17,8 @@ internal sealed class PetWindow : Window
     private readonly bool demo;
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(450) };
     private readonly DispatcherTimer frames = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly DispatcherTimer hideButton = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private static readonly Cursor Hand = new(StandardCursorType.Hand);
     private QuotaService service;
     private bool desktopOnly, closed, readingHost, seenHost, moved, asking;
     private int pending = -1;
@@ -25,7 +27,11 @@ internal sealed class PetWindow : Window
     private long expire, reveal, flightStart;
     private int sequence, wishes, bubbleSize;
     private string avatarPath;
-    private PixelPoint press, start;
+    private PixelPoint press, lastPointer;
+    private Point grab;
+    private Point? hoverPoint;
+    private (PixelRect Area, double Scale) display;
+    private (string Line, int Ms, Quota Value, bool Reminder)? deferred;
     private Window child;
 
     internal PetWindow(string data, Preferences prefs, bool demo)
@@ -48,11 +54,18 @@ internal sealed class PetWindow : Window
         RenderOptions.SetBitmapInterpolationMode(art, BitmapInterpolationMode.HighQuality);
         Content = art;
         LoadAvatar();
+        art.PointerEntered += (_, e) => Hover(e.GetPosition(art));
         art.PointerPressed += Down;
         art.PointerMoved += Move;
         art.PointerReleased += Up;
-        art.PointerExited += (_, _) => Hover(false);
+        art.PointerExited += (_, _) => Hover(null);
         art.PointerCaptureLost += (_, _) => { if (art.Pressed) EndPress(); };
+        hideButton.Tick += (_, _) =>
+        {
+            hideButton.Stop();
+            art.MenuVisible = false;
+            art.InvalidateVisual();
+        };
         clock.Tick += Tick;
         frames.Tick += (_, _) =>
         {
@@ -61,8 +74,16 @@ internal sealed class PetWindow : Window
             art.InvalidateVisual();
         };
         if (demo) art.Message = "离线试玩\n点我看模拟额度";
+        display = Display();
         LayoutPet();
         Opened += (_, _) => { LayoutPet(); clock.Start(); };
+        // X11 can acknowledge a resize with the old position. Correct just the
+        // origin using the actual client pixels, never request a resize here.
+        Resized += (_, e) =>
+        {
+            if (!closed && !art.Pressed && IsVisible)
+                Align(PetFrame.Pixels(e.ClientSize, RenderScaling));
+        };
         Screens.Changed += ScreenChanged;
         Closed += (_, _) =>
         {
@@ -70,6 +91,7 @@ internal sealed class PetWindow : Window
             Screens.Changed -= ScreenChanged;
             clock.Stop();
             frames.Stop();
+            hideButton.Stop();
             service.Clear();
             art.Avatar.Dispose();
         };
@@ -96,40 +118,62 @@ internal sealed class PetWindow : Window
         old?.Dispose();
     }
 
-    private void ScreenChanged(object sender, EventArgs args) => LayoutPet();
-
-    // Save the expanded frame's relative position. Collapsing the bubble then
-    // shrinks the input surface without moving the character across the screen.
-    private (PixelRect Area, double Scale) Display()
+    private void ScreenChanged(object sender, EventArgs args)
     {
-        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        display = Display();
+        LayoutPet();
+    }
+
+    private (PixelRect Area, double Scale) Display(PixelPoint? drop = null)
+    {
+        var screen = (drop.HasValue ? Screens.ScreenFromPoint(drop.Value) : null)
+            ?? Screens.ScreenFromWindow(this) ?? Screens.Primary;
         if (screen == null || screen.WorkingArea.Width <= 0 || screen.WorkingArea.Height <= 0)
             return (new PixelRect(0, 0, 1366, 768), 1);
         return (screen.WorkingArea, screen.Scaling);
     }
 
+    private PetFrame Frame => new(display.Area, display.Scale, new Size(art.FullWidth, art.FullHeight));
+
+    private void Align(PixelSize client)
+    {
+        var target = Frame.Origin(prefs, client);
+        if (Position != target) Position = target;
+    }
+
     private void LayoutPet()
     {
+        if (closed || art.Pressed) return;
         art.Resize();
         Width = art.Width;
         Height = art.Height;
-        var (area, scale) = Display();
-        double x = prefs.X * Math.Max(0, area.Width - art.FullWidth * scale);
-        double y = prefs.Y * Math.Max(0, area.Height - art.FullHeight * scale);
-        if (!prefs.Mirrored) x += (art.FullWidth - Width) * scale;
-        y += (art.FullHeight - Height) * scale;
-        Position = new PixelPoint(area.X + (int)Math.Round(x), area.Y + (int)Math.Round(y));
+        // Commit the final move even if the last reported position happens
+        // to match. A drag move may still be in the window manager's queue.
+        var origin = Frame.Origin(prefs, PetFrame.Pixels(new Size(Width, Height), display.Scale));
+        Position = origin;
+        if (child is PetMenu { FromButton: true } menu)
+            menu.AboveButton(display.Area, display.Scale, origin, Width, art.MenuAnchor);
     }
 
     private void Down(object sender, PointerPressedEventArgs e)
     {
-        if (child != null) { child.Activate(); return; }
+        if (child is { IsVisible: true }) { child.Activate(); return; }
+        if (art.Pressed) return;
         var point = e.GetCurrentPoint(art);
-        if (point.Properties.IsRightButtonPressed)
+        bool shortcut = point.Properties.IsLeftButtonPressed && art.OnMenu(point.Position);
+        if (point.Properties.IsRightButtonPressed || shortcut)
         {
-            var menu = new PetMenu(prefs, art.Avatar, Command);
-            var cursor = art.PointToScreen(point.Position);
-            menu.Position = new PixelPoint(cursor.X - (int)(menu.Width * Display().Scale / 2), cursor.Y);
+            var hint = NativePlatform.SoundHint ?? (demo ? "试玩初始静音，选择音效即可试听。云桌面还需开启声音转发。" : null);
+            var menu = new PetMenu(prefs, art.Avatar, Command, hint);
+            if (shortcut)
+            {
+                menu.AboveButton(display.Area, display.Scale, Position, Width, art.MenuAnchor);
+            }
+            else
+            {
+                var cursor = art.PointToScreen(point.Position);
+                menu.Position = new PixelPoint(cursor.X - (int)(menu.Width * RenderScaling / 2), cursor.Y);
+            }
             Open(menu);
             return;
         }
@@ -141,8 +185,8 @@ internal sealed class PetWindow : Window
             return;
         }
         if (!art.OnCat(point.Position)) return;
-        press = art.PointToScreen(point.Position);
-        start = Position;
+        grab = point.Position;
+        press = Position + Offset(grab);
         moved = false;
         e.Pointer.Capture(art);
         art.Pressed = true;
@@ -150,46 +194,66 @@ internal sealed class PetWindow : Window
         ClickSound(true);
     }
 
-    private void Hover(bool value)
+    private void Hover(Point? point)
     {
-        if (art.HotStar == value) return;
-        art.HotStar = value;
+        hoverPoint = point;
+        bool star = point is Point s && art.OnStar(s);
+        bool hot = point is Point b && art.MenuBounds.Contains(b);
+        bool show = child is PetMenu || (point is Point p && art.OnCat(p) && !art.OnBubble(p));
+        if (show) hideButton.Stop();
+        else if (art.MenuVisible && !hideButton.IsEnabled) hideButton.Start();
+        if (star == art.HotStar && hot == art.HotMenu && (!show || art.MenuVisible)) return;
+        art.HotStar = star;
+        art.HotMenu = hot;
+        art.MenuVisible |= show;
+        art.Cursor = hot ? Hand : null;
         art.InvalidateVisual();
     }
+
+    // Portrait fills the undecorated client. Keep the grab offset in DIPs
+    // when a drag crosses monitors with different scaling.
+    private PixelVector Offset(Point point) => new(
+        (int)Math.Round(point.X * RenderScaling), (int)Math.Round(point.Y * RenderScaling));
 
     private void Move(object sender, PointerEventArgs e)
     {
         var p = e.GetPosition(art);
-        Hover(art.OnStar(p));
-        if (!art.Pressed) return;
-        var d = art.PointToScreen(p) - press;
+        if (!art.Pressed) { Hover(p); return; }
+        lastPointer = Position + Offset(p);
+        var d = lastPointer - press;
         if (!moved && Math.Abs(d.X) + Math.Abs(d.Y) < 5) return;
+        if (!moved) Hover(null);
         moved = true;
-        Position = new PixelPoint(start.X + d.X, start.Y + d.Y);
+        Position = lastPointer - Offset(grab);
     }
 
-    private void EndPress()
+    private bool EndPress()
     {
         art.Pressed = false;
         art.InvalidateVisual();
-        if (!moved) return;
-        var (area, scale) = Display();
-        double x = Position.X - area.X - (prefs.Mirrored ? 0 : (art.FullWidth - Width) * scale);
-        double y = Position.Y - area.Y - (art.FullHeight - Height) * scale;
-        static double Snap(double value, double range) => value < 16 ? 0 :
-            value > range - 16 ? 1 : value / range;
-        prefs.Place(Snap(x, area.Width - art.FullWidth * scale), Snap(y, area.Height - art.FullHeight * scale));
-        LayoutPet();
-        Save();
+        if (closed) return false;
+        if (moved)
+        {
+            display = Display(lastPointer);
+            var grip = grab - new Point(prefs.Mirrored ? 0 : art.Width - art.Side, art.Height - art.Side);
+            Frame.SaveDrop(prefs, lastPointer, grip, art.Side);
+        }
+        var pendingCard = deferred;
+        deferred = null;
+        if (pendingCard is { } card) DisplayCard(card.Line, card.Ms, card.Value, card.Reminder);
+        else LayoutPet();
+        if (moved) Save();
+        return !moved && pendingCard?.Reminder != true;
     }
 
     private void Up(object sender, PointerReleasedEventArgs e)
     {
         if (!art.Pressed || e.InitialPressMouseButton != MouseButton.Left) return;
-        EndPress();
+        bool click = EndPress();
         e.Pointer.Capture(null);
+        Hover(e.GetPosition(art));
         ClickSound(false);
-        if (!moved) Query(false);
+        if (click) Query(false);
     }
 
     private void ClickSound(bool down)
@@ -218,16 +282,31 @@ internal sealed class PetWindow : Window
         frames.Start();
     }
 
-    private void Say(string line, int ms = 7000, Quota value = null)
+    private void Say(string line, int ms = 7000, Quota value = null, bool reminder = false)
     {
         sequence++;
         asking = false;
+        if (art.Pressed)
+        {
+            deferred = (line, ms, value, reminder);
+            return;
+        }
+        DisplayCard(line, ms, value, reminder);
+    }
+
+    private void DisplayCard(string line, int ms, Quota value, bool reminder)
+    {
         art.Message = line;
         art.Value = value;
         art.Flight = 1;
         frames.Stop();
         expire = Environment.TickCount64 + ms;
         LayoutPet();
+        if (reminder)
+        {
+            reveal = expire;
+            EnsureVisible();
+        }
     }
 
     private async void Query(bool force)
@@ -279,7 +358,13 @@ internal sealed class PetWindow : Window
     private void Open(Window window)
     {
         child = window;
-        window.Closed += (_, _) => child = null;
+        if (window is PetMenu) Hover(hoverPoint);
+        window.Closed += (_, _) =>
+        {
+            if (child != window) return;
+            child = null;
+            if (!closed && window is PetMenu) Hover(hoverPoint);
+        };
         window.Show(this);
     }
 
@@ -307,6 +392,16 @@ internal sealed class PetWindow : Window
         }
     }
 
+    private void EnsureVisible(bool explicitShow = false)
+    {
+        if (IsVisible && (!explicitShow || art.Pressed || child != null)) return;
+        // Send ABOVE after the map request, even on a rapid hide/show.
+        // Only a deliberate --show may raise an already visible pet.
+        if (!IsVisible) Show();
+        Topmost = false;
+        Topmost = true;
+    }
+
     internal void Receive(string message)
     {
         if (closed) return;
@@ -314,39 +409,47 @@ internal sealed class PetWindow : Window
         if (message is "show" or "refresh")
         {
             reveal = Environment.TickCount64 + 12000;
-            if (!IsVisible) Show();
+            EnsureVisible(message == "show");
             if (message == "refresh") Query(true);
             return;
         }
         if (demo || !prefs.Reminders || foreground == true) return;
         if (message.StartsWith("ask:", StringComparison.Ordinal))
         {
-            Say("「" + message[4..] + "」会话\n向你提问了一个问题", 10000);
+            Say("「" + message[4..] + "」会话\n向你提问了一个问题", 10000, reminder: true);
             asking = true;
         }
-        else if (message == "done" && !asking) Say("Antigravity\n有新的回答");
-        else return;
-        reveal = expire;
-        if (!IsVisible) Show();
+        else if (message == "done" && !asking) Say("Antigravity\n有新的回答", reminder: true);
+    }
+
+    internal void ExpireBubble(long now)
+    {
+        if (!art.Pressed && art.Expanded && ((expire > 0 && now >= expire) ||
+            art.Value?.ResetPassed(DateTimeOffset.Now) == true)) Say(null);
     }
 
     private async void Tick(object sender, EventArgs args)
     {
-        long now = Environment.TickCount64;
-        if (!art.Pressed && art.Expanded && ((expire > 0 && now >= expire) ||
-            art.Value?.ResetPassed(DateTimeOffset.Now) == true)) Say(null);
+        ExpireBubble(Environment.TickCount64);
         if (demo || readingHost || closed || (!prefs.FollowHost && !prefs.Reminders)) return;
         readingHost = true;
+        bool? active;
         try
         {
-            foreground = OperatingSystem.IsLinux() ? await Task.Run(NativePlatform.IsHostForeground)
+            active = OperatingSystem.IsLinux() ? await Task.Run(NativePlatform.IsHostForeground)
                 : NativePlatform.IsHostForeground();
         }
         finally { readingHost = false; }
+        ApplyHostState(active, Environment.TickCount64);
+    }
+
+    internal void ApplyHostState(bool? active, long now)
+    {
+        foreground = active;
         if (closed || child != null || art.Pressed) return;
         if (foreground == true) seenHost = true;
         bool hide = prefs.FollowHost && seenHost && foreground == false && now >= reveal;
         if (hide && IsVisible) { service.Clear(); Say(null); Hide(); }
-        if (!hide && !IsVisible) Show();
+        if (!hide && !IsVisible) EnsureVisible();
     }
 }

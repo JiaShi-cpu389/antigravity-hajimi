@@ -14,6 +14,11 @@ internal static class NativePlatform
         "PIPEWIRE_REMOTE", "PULSE_RUNTIME_PATH", "PULSE_SERVER", "PULSE_SINK", "ALSA_CARD"
     ];
 
+    private static string Player => Array.Find(playerPaths, File.Exists);
+    internal static string SoundHint => Player == null
+        ? "可选择音效，但未找到播放器。请安装 pw-play、paplay 或 aplay。"
+        : null;
+
     // One independent player per short clip, with a hard cap on overlapping clicks.
     internal static void Play(string wavPath)
     {
@@ -22,7 +27,7 @@ internal static class NativePlatform
         {
             try
             {
-                var player = Array.Find(playerPaths, File.Exists);
+                var player = Player;
                 if (player == null || !File.Exists(wavPath)) return;
                 var start = new ProcessStartInfo(player)
                 {

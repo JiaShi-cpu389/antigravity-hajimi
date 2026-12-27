@@ -21,8 +21,10 @@ internal sealed class PetMenu : Window
     private readonly IBrush ink, muted, accent, selected, inset, surface, rail, purple, onPurple;
     private readonly Action<string> command;
     private Action collapse;
+    private (PixelRect Area, double Scale, PixelPoint Origin, double PetWidth, Point Pin)? anchor;
+    internal bool FromButton => anchor.HasValue;
 
-    internal PetMenu(Preferences p, Bitmap image, Action<string> command)
+    internal PetMenu(Preferences p, Bitmap image, Action<string> command, string soundHint = null)
     {
         this.command = command;
         Title = "哈基米设置";
@@ -57,14 +59,14 @@ internal sealed class PetMenu : Window
         Header();
         Divider();
         Appearance(p);
-        SoundPicker(p);
+        SoundPicker(p, soundHint);
         AddAction("自定义内容", "M3 13 L13 3 Q14 2 15 3 L17 5 Q18 6 17 7 L7 17 L2 18 Z M12 5 L15 8 M11 17 H18", "custom");
         Divider();
         AddSwitch("回复与提问提醒", p.Reminders, v => p.Reminders = v);
         AddSwitch("仅在反重力前台显示", p.FollowHost, v => p.FollowHost = v,
             "无法识别前台应用时保持显示");
         AddSwitch("仅从桌面端读取额度", p.DesktopOnly, v => p.DesktopOnly = v,
-            "开启后，桌面端读取失败时不再调用备用 CLI");
+            "读取失败时不调用备用 CLI");
         Divider();
         var tools = new UniformGrid { Columns = 3 };
         tools.Children.Add(Button("清除缓存", () => Run("clear"), ink: muted));
@@ -85,9 +87,37 @@ internal sealed class PetMenu : Window
         KeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
     }
 
-    // The expanded section can be taller than the available space below the pointer.
+    internal void AboveButton(PixelRect area, double scale, PixelPoint origin, double petWidth, Point pin)
+    {
+        anchor = (area, scale, origin, petWidth, pin);
+        FitOnScreen();
+    }
+
     private void FitOnScreen()
     {
+        if (anchor is { } a)
+        {
+            // Work in screen pixels. Keep the lower edge attached to the
+            // shortcut as sections expand, without relying on the WM's last move.
+            int Px(double dip) => (int)Math.Round(dip * a.Scale);
+            int width = Px(Width), gap = Px(6);
+            int center = a.Origin.X + Px(a.Pin.X);
+            int top = a.Origin.Y + Px(a.Pin.Y);
+            int room = top - gap - a.Area.Y;
+            bool above = room >= Px(220);
+            int height = Math.Min(Px(Bounds.Height), above ? room : a.Area.Height);
+            int right = a.Origin.X + Px(a.PetWidth) + gap;
+            int left = a.Origin.X - width - gap;
+            int targetX = above ? center - width / 2 :
+                a.Area.Right - right >= left + width - a.Area.X ? right : left;
+            int targetY = above ? top - gap - height : top;
+            MaxHeight = (above ? room : a.Area.Height) / a.Scale;
+            var target = new PixelPoint(
+                Math.Max(a.Area.X, Math.Min(targetX, a.Area.Right - width)),
+                Math.Max(a.Area.Y, Math.Min(targetY, a.Area.Bottom - height)));
+            if (Position != target) Position = target;
+            return;
+        }
         var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
         if (screen == null || screen.WorkingArea.Height <= 0) return;
         var area = screen.WorkingArea;
@@ -193,7 +223,10 @@ internal sealed class PetMenu : Window
         var knob = new Ellipse { Width = 12, Height = 12 };
         var track = new Border { Width = 32, Height = 18, CornerRadius = new CornerRadius(9),
             Padding = new Thickness(3), Child = knob, VerticalAlignment = VerticalAlignment.Center };
-        var row = WithEnd(Text(label, ink), track);
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        labels.Children.Add(Text(label, ink));
+        if (tip != null) labels.Children.Add(Text(tip, muted, 11));
+        var row = WithEnd(labels, track);
         void Draw()
         {
             track.Background = enabled ? purple : rail;
@@ -201,7 +234,7 @@ internal sealed class PetMenu : Window
             knob.HorizontalAlignment = enabled ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         }
         var toggle = Button(label, () => { enabled = !enabled; Draw(); set(enabled); command("changed"); }, row);
-        if (tip != null) ToolTip.SetTip(toggle, tip);
+        if (tip != null) { toggle.Height = double.NaN; toggle.MinHeight = 44; }
         Draw();
         rows.Children.Add(toggle);
     }
@@ -247,6 +280,8 @@ internal sealed class PetMenu : Window
     private void Mark(Button button, bool active)
     {
         button.Background = active ? purple : surface;
+        button.Resources["ButtonBackgroundPointerOver"] = active ? purple : selected;
+        button.Resources["ButtonBackgroundPressed"] = active ? purple : rail;
         ((TextBlock)button.Content).Foreground = active ? onPurple : ink;
     }
 
@@ -300,7 +335,7 @@ internal sealed class PetMenu : Window
         return row;
     }
 
-    private void SoundPicker(Preferences p)
+    private void SoundPicker(Preferences p, string soundHint)
     {
         var value = Text(p.CustomSound == null ? Sounds.Name(p.Sound) : "自定义", muted, 12);
         var body = Section("点击音效", "M2 9 v2 M6 5 v10 M10 2 v16 M14 6 v8 M18 8 v4", value);
@@ -322,5 +357,12 @@ internal sealed class PetMenu : Window
         tiles.Children.Add(Choice("＋ 自定义", () => Run("custom")));
         MarkSound();
         body.Children.Add(tiles);
+        if (soundHint != null)
+        {
+            var hint = Text(soundHint, muted, 11);
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.Margin = new Thickness(4, 0);
+            body.Children.Add(hint);
+        }
     }
 }

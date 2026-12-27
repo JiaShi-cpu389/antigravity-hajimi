@@ -24,11 +24,18 @@ internal sealed class Portrait(Preferences prefs) : Control
     private static readonly IBrush Dark = StarArt.Paint("#242839"), Purple = StarArt.Paint("#6762D1"),
         Ink = StarArt.Paint("#354366"), Lavender = StarArt.Paint("#C5B5FC"), Lilac = StarArt.Paint("#A096F9"),
         Pink = StarArt.Paint("#FFC0D6"), Plum = StarArt.Paint("#B395C8");
+    private static readonly IBrush MenuDay = StarArt.Paint("#F5F1FF"), MenuNight = StarArt.Paint("#302C48"),
+        MenuDayHot = StarArt.Paint("#E4DBFF"), MenuNightHot = StarArt.Paint("#504572");
+    private static readonly Pen MenuEdge = new(Lavender, 1.4),
+        DayLines = new(StarArt.Paint("#6957B1"), 2, lineCap: PenLineCap.Round),
+        NightLines = new(StarArt.Paint("#E1D8FF"), 2, lineCap: PenLineCap.Round);
     internal Bitmap Avatar { get; set; }
     internal string Message { get; set; }
     internal Quota Value { get; set; }
     internal bool Pressed { get; set; }
     internal bool HotStar { get; set; }
+    internal bool MenuVisible { get; set; }
+    internal bool HotMenu { get; set; }
     internal double Flight { get; set; } = 1;
     internal bool Expanded => Message != null || Value != null;
     private bool Left => prefs.Mirrored;
@@ -38,6 +45,18 @@ internal sealed class Portrait(Preferences prefs) : Control
     internal double FullWidth => Math.Max(670 * C + 356 * B, 768 * B);
     internal double FullHeight => 570 * C + 456 * B;
     internal double Side => CatSize;
+    private Rect CatBounds => new(Left ? 0 : Width - CatSize, Height - CatSize, CatSize, CatSize);
+    // Align horizontally with the shortcut and leave the tips of the ears clear.
+    internal Point MenuAnchor => new(MenuBounds.Center.X, CatBounds.Top);
+    internal Rect MenuBounds
+    {
+        get
+        {
+            double size = Math.Clamp(CatSize * .125, 20, 34);
+            double inset = CatSize * .03;
+            return new Rect(Left ? inset : Width - inset - size, Height - CatSize * .91, size, size);
+        }
+    }
     internal void Resize()
     {
         Width = Expanded ? FullWidth : CatSize;
@@ -53,7 +72,19 @@ internal sealed class Portrait(Preferences prefs) : Control
         var b = new Point((Left ? Width - p.X : p.X) / B, p.Y / B);
         return OnStar(p) || ((Vector)(b - new Point(356, 602))).Length <= 26 || Rim.FillContains(b);
     }
-    internal bool OnCat(Point p) => p.Y >= Height - CatSize && (Left ? p.X : Width - p.X) <= CatSize;
+    internal bool OnCat(Point p) => CatBounds.Contains(p);
+    internal bool OnMenu(Point p) => MenuVisible && MenuBounds.Contains(p);
+
+    private void DrawMenuButton(DrawingContext dc, bool dark)
+    {
+        var box = MenuBounds;
+        double scale = box.Width / 24;
+        using var transform = dc.PushTransform(new Matrix(scale, 0, 0, scale, box.X, box.Y));
+        var fill = dark ? (HotMenu ? MenuNightHot : MenuNight) : (HotMenu ? MenuDayHot : MenuDay);
+        dc.DrawRectangle(fill, MenuEdge, new Rect(.7, .7, 22.6, 22.6), 6.72, 6.72);
+        for (int y = 7; y <= 17; y += 5)
+            dc.DrawLine(dark ? NightLines : DayLines, new Point(6.5, y), new Point(17.5, y));
+    }
 
     public override void Render(DrawingContext dc)
     {
@@ -63,11 +94,14 @@ internal sealed class Portrait(Preferences prefs) : Control
         double w = px.Width * ratio, h = px.Height * ratio;
         if (Pressed) { h *= 0.9; w *= 1.025; }
         double x = Width - (CatSize + w) / 2;
+        // Keep the route to the button hoverable even beside a narrow custom skin.
+        if (px.Width != px.Height) dc.DrawRectangle(Brushes.Transparent, null, CatBounds);
         using (dc.PushTransform(Left ? new Matrix(-1, 0, 0, 1, Width, 0) : Matrix.Identity))
             dc.DrawImage(Avatar, new Rect(x, Height - h, w, h));
+        bool dark = ActualThemeVariant == ThemeVariant.Dark;
+        if (MenuVisible) DrawMenuButton(dc, dark);
         if (!Expanded) return;
 
-        bool dark = ActualThemeVariant == ThemeVariant.Dark;
         IBrush bg = dark ? Dark : Brushes.White, accent = dark ? Lavender : Purple, body = dark ? Brushes.White : Ink;
         var edge = new Pen(dark ? Lavender : Lilac, 16, lineJoin: PenLineJoin.Round);
         using (dc.PushTransform(new Matrix(Left ? -B : B, 0, 0, B, Left ? Width : 0, 0)))

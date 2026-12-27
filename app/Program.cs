@@ -65,12 +65,7 @@ internal static class Program
                 return 0;
             }
             if (mode is "--exit" or "--status" or "--show" or "--refresh")
-            {
-                bool online = signals.SendAsync(mode.Substring(2)).GetAwaiter().GetResult();
-                Console.WriteLine(!online ? "哈基米未运行，请先在 Antigravity 启用插件。" :
-                    mode == "--status" ? "哈基米正在运行。" : "已发送指令。");
-                return online ? 0 : 1;
-            }
+                return SendCommand(signals, mode, Console.Out);
             var prefs = demo ? new Preferences { FollowHost = false, Sound = 0 } : Preferences.Read(data);
             if (mode == "--usage")
             {
@@ -92,6 +87,17 @@ internal static class Program
                 .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
         }
         finally { if (demo) Directory.Delete(data, true); }
+    }
+
+    internal static int SendCommand(Signals signals, string mode, TextWriter output)
+    {
+        bool online = signals.SendAsync(mode[2..]).GetAwaiter().GetResult();
+        if (mode == "--status")
+            output.WriteLine(online ? "哈基米正在运行。" :
+                "未连接到常规挂件。--status 不检查独立运行的试玩窗口（--demo）。");
+        else
+            output.WriteLine(online ? "已发送指令。" : "哈基米未运行，请先在 Antigravity 启用插件。");
+        return online ? 0 : 1;
     }
 }
 
