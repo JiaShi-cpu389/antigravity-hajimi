@@ -17,6 +17,8 @@ internal sealed class PetWindow : Window
     private readonly bool demo;
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(450) };
     private readonly DispatcherTimer frames = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly DispatcherTimer hideButton = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private static readonly Cursor Hand = new(StandardCursorType.Hand);
     private QuotaService service;
     private bool desktopOnly, closed, readingHost, seenHost, moved, asking;
     private int pending = -1;
@@ -26,6 +28,7 @@ internal sealed class PetWindow : Window
     private int sequence, wishes, bubbleSize;
     private string avatarPath;
     private PixelPoint press, start;
+    private Point? hoverPoint;
     private Window child;
 
     internal PetWindow(string data, Preferences prefs, bool demo)
@@ -48,11 +51,18 @@ internal sealed class PetWindow : Window
         RenderOptions.SetBitmapInterpolationMode(art, BitmapInterpolationMode.HighQuality);
         Content = art;
         LoadAvatar();
+        art.PointerEntered += (_, e) => Hover(e.GetPosition(art));
         art.PointerPressed += Down;
         art.PointerMoved += Move;
         art.PointerReleased += Up;
-        art.PointerExited += (_, _) => Hover(false);
+        art.PointerExited += (_, _) => Hover(null);
         art.PointerCaptureLost += (_, _) => { if (art.Pressed) EndPress(); };
+        hideButton.Tick += (_, _) =>
+        {
+            hideButton.Stop();
+            art.MenuVisible = false;
+            art.InvalidateVisual();
+        };
         clock.Tick += Tick;
         frames.Tick += (_, _) =>
         {
@@ -70,6 +80,7 @@ internal sealed class PetWindow : Window
             Screens.Changed -= ScreenChanged;
             clock.Stop();
             frames.Stop();
+            hideButton.Stop();
             service.Clear();
             art.Avatar.Dispose();
         };
@@ -118,18 +129,31 @@ internal sealed class PetWindow : Window
         double y = prefs.Y * Math.Max(0, area.Height - art.FullHeight * scale);
         if (!prefs.Mirrored) x += (art.FullWidth - Width) * scale;
         y += (art.FullHeight - Height) * scale;
-        Position = new PixelPoint(area.X + (int)Math.Round(x), area.Y + (int)Math.Round(y));
+        var origin = new PixelPoint(area.X + (int)Math.Round(x), area.Y + (int)Math.Round(y));
+        Position = origin;
+        if (child is PetMenu { FromButton: true } menu)
+            menu.AboveButton(area, scale, origin, Width, art.MenuAnchor);
     }
 
     private void Down(object sender, PointerPressedEventArgs e)
     {
-        if (child != null) { child.Activate(); return; }
+        if (child is { IsVisible: true }) { child.Activate(); return; }
+        if (art.Pressed) return;
         var point = e.GetCurrentPoint(art);
-        if (point.Properties.IsRightButtonPressed)
+        bool shortcut = point.Properties.IsLeftButtonPressed && art.OnMenu(point.Position);
+        if (point.Properties.IsRightButtonPressed || shortcut)
         {
-            var menu = new PetMenu(prefs, art.Avatar, Command);
-            var cursor = art.PointToScreen(point.Position);
-            menu.Position = new PixelPoint(cursor.X - (int)(menu.Width * Display().Scale / 2), cursor.Y);
+            var menu = new PetMenu(prefs, art.Avatar, Command, demo ? "试玩初始静音，选择音效即可试听。" : null);
+            if (shortcut)
+            {
+                var (area, scale) = Display();
+                menu.AboveButton(area, scale, Position, Width, art.MenuAnchor);
+            }
+            else
+            {
+                var cursor = art.PointToScreen(point.Position);
+                menu.Position = new PixelPoint(cursor.X - (int)(menu.Width * Display().Scale / 2), cursor.Y);
+            }
             Open(menu);
             return;
         }
@@ -150,20 +174,29 @@ internal sealed class PetWindow : Window
         ClickSound(true);
     }
 
-    private void Hover(bool value)
+    private void Hover(Point? point)
     {
-        if (art.HotStar == value) return;
-        art.HotStar = value;
+        hoverPoint = point;
+        bool star = point is Point s && art.OnStar(s);
+        bool hot = point is Point b && art.MenuBounds.Contains(b);
+        bool show = child is PetMenu || (point is Point p && art.OnCat(p) && !art.OnBubble(p));
+        if (show) hideButton.Stop();
+        else if (art.MenuVisible && !hideButton.IsEnabled) hideButton.Start();
+        if (star == art.HotStar && hot == art.HotMenu && (!show || art.MenuVisible)) return;
+        art.HotStar = star;
+        art.HotMenu = hot;
+        art.MenuVisible |= show;
+        art.Cursor = hot ? Hand : null;
         art.InvalidateVisual();
     }
 
     private void Move(object sender, PointerEventArgs e)
     {
         var p = e.GetPosition(art);
-        Hover(art.OnStar(p));
-        if (!art.Pressed) return;
+        if (!art.Pressed) { Hover(p); return; }
         var d = art.PointToScreen(p) - press;
         if (!moved && Math.Abs(d.X) + Math.Abs(d.Y) < 5) return;
+        if (!moved) Hover(null);
         moved = true;
         Position = new PixelPoint(start.X + d.X, start.Y + d.Y);
     }
@@ -188,6 +221,7 @@ internal sealed class PetWindow : Window
         if (!art.Pressed || e.InitialPressMouseButton != MouseButton.Left) return;
         EndPress();
         e.Pointer.Capture(null);
+        Hover(e.GetPosition(art));
         ClickSound(false);
         if (!moved) Query(false);
     }
@@ -279,7 +313,13 @@ internal sealed class PetWindow : Window
     private void Open(Window window)
     {
         child = window;
-        window.Closed += (_, _) => child = null;
+        if (window is PetMenu) Hover(hoverPoint);
+        window.Closed += (_, _) =>
+        {
+            if (child != window) return;
+            child = null;
+            if (!closed && window is PetMenu) Hover(hoverPoint);
+        };
         window.Show(this);
     }
 

@@ -73,15 +73,17 @@ internal static class TestRunner
         Draw("reminder-question", left: false, dark: true, message: "「aced42f1」会话\n向你提问了一个问题");
         Draw("reminder-done", left: true, dark: false, message: "Antigravity\n有新的回答");
         Draw("star-flight", left: false, dark: true, message: "咦？你找到\n我的小星星啦！", star: true);
+        Draw("menu-shortcut", left: false, dark: true, menu: true);
+        Draw("menu-shortcut", left: true, dark: false, menu: true);
         Console.WriteLine($"Previews: {directory}");
 
-        void Draw(string name, bool left, bool dark, Quota quota = null, string message = null, bool star = false)
+        void Draw(string name, bool left, bool dark, Quota quota = null, string message = null, bool star = false, bool menu = false)
         {
             var prefs = new Preferences { Mirrored = left, Skin = star ? 1 : 0 };
             var portrait = new Portrait(prefs)
             {
                 Avatar = star ? rainbow : normal, Value = quota, Message = message,
-                HotStar = star, Flight = star ? .33 : 1
+                HotStar = star, Flight = star ? .33 : 1, MenuVisible = menu
             };
             portrait.Resize();
             var window = new Window

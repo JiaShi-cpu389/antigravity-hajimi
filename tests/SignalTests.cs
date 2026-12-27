@@ -51,9 +51,15 @@ internal static class SignalTests
             }
             host.Dispose();
             Check(other.Start(_ => { }), "Owner can restart immediately");
-            Check(await client.SendAsync("status"), "Restarted listener is ready");
+            using var output = new StringWriter();
+            Check(Program.SendCommand(client, "--status", output) == 0 &&
+                output.ToString().Trim() == "哈基米正在运行。", "Restarted listener is ready");
             other.Dispose();
-            Check(!await client.SendAsync("status"), "Stopped listener is offline");
+            // A separate instance (like --demo) is still running in the other directory.
+            output.GetStringBuilder().Clear();
+            Check(Program.SendCommand(client, "--status", output) == 1 &&
+                output.ToString().Contains("--demo") && !output.ToString().Contains("正在运行"),
+                "Status only checks the regular instance and explains demo isolation");
         }
         finally { temp.Delete(true); }
     }
